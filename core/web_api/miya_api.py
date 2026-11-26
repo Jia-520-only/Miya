@@ -11,7 +11,7 @@ import mimetypes
 import re
 from pathlib import Path
 from urllib.parse import quote, unquote
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Dict
 
 logger = logging.getLogger(__name__)
@@ -1884,7 +1884,7 @@ class MiyaAPI:
                 return {
                     "success": True,
                     "response": response,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "emotion": emotion_result,
                     "personality": personality_result,
                     "files": files,

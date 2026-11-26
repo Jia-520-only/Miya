@@ -70,7 +70,7 @@ def _normalize_legacy_widgets(workflow):
             continue
         if node["type"] in {"LoadImage", "LoadImageMask"} and values[-1] != "image":
             continue
-        widgets = {field: value for field, value in zip(layout, values) if field is not None}
+        widgets = {field: value for field, value in zip(layout, values, strict=True) if field is not None}
         existing = {entry.get("name") for entry in inputs}
         node["widgets_values_named"] = {field: value for field, value in widgets.items() if field not in existing}
         node["inputs"] = [*inputs, *(

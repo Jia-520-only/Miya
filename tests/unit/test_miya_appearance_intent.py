@@ -115,7 +115,10 @@ async def test_desktop_management_releases_choice_only_after_original_displayed_
     bridge = ExternalAppearance()
     monkeypatch.setattr("core.miya_external_appearance.external_appearance", bridge)
     lease = str(uuid4())
-    poll = lambda: bridge.poll(lease, [], managed=True, visible=False, allow_external=False)
+
+    def poll():
+        return bridge.poll(lease, [], managed=True, visible=False, allow_external=False)
+
     assert poll() is None
 
     async def respond(msg):
