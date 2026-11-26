@@ -69,7 +69,7 @@ jobs:
         uv pip install -r setup/requirements/full.txt -r setup/dependencies/dev.txt
 
     - name: Run unit tests
-      run: uv run pytest tests/unit/ -v --cov=core --cov=run --cov-report=xml --cov-report=term-missing
+      run: .venv/bin/python -m pytest tests/unit/ -v --cov=core --cov=run --cov-report=xml --cov-report=term-missing
 
     - name: Save coverage report
       if: always() && hashFiles('coverage.xml') != ''
