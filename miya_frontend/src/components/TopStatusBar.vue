@@ -3,6 +3,7 @@ import { useStorage } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMiyaPresence } from '@/composables/useMiyaPresence'
+import { useScreenCompanion } from '@/composables/useScreenCompanion'
 import { useCameraVision } from '@/utils/cameraVision'
 
 const { presence, online: backendOnline } = useMiyaPresence()
@@ -14,6 +15,7 @@ const cameraHeartbeat = ref(Number(localStorage.getItem('miya-camera-heartbeat')
 let timer: ReturnType<typeof setInterval> | null = null
 const router = useRouter()
 const cameraVision = useCameraVision()
+const { companionRunning, companionSourceName, endCompanionSession } = useScreenCompanion()
 
 const companionActive = computed(() => cameraMode.value === 'companion' && now.value - cameraHeartbeat.value < 35_000)
 
@@ -53,7 +55,7 @@ const showStatus = useStorage('miya-show-status', true)
 </script>
 
 <template>
-  <header v-if="showStatus" class="top-bar">
+  <header v-if="showStatus || companionRunning" class="top-bar">
     <div class="top-left">
       <span class="top-dot" :class="{ online: backendOnline }" />
       <span class="top-brand">MIYA</span>
@@ -61,6 +63,10 @@ const showStatus = useStorage('miya-show-status', true)
       <span class="top-persona">{{ miyaPersona }}</span>
     </div>
     <div class="top-right">
+      <span v-if="companionRunning" class="share-status" :title="companionSourceName">共享窗口：{{ companionSourceName }}</span>
+      <button v-if="companionRunning" class="camera-stop" title="停止窗口共享" aria-label="停止窗口共享" @click="endCompanionSession('已停止窗口共享。')">
+        ×
+      </button>
       <button v-if="companionActive" class="camera-status" title="打开弥娅视觉" @click="router.push('/screen')">
         <span class="camera-status-dot" />陪伴视觉
       </button>
@@ -163,6 +169,16 @@ const showStatus = useStorage('miya-show-status', true)
   border-radius: 50%;
   background: #ff706e;
   box-shadow: 0 0 7px rgba(255, 92, 92, .75);
+}
+
+.share-status {
+  max-width: clamp(6rem, 24vw, 16rem);
+  margin-right: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--miya-text-muted);
+  font-size: .65rem;
 }
 
 .camera-stop {

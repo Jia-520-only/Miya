@@ -616,6 +616,8 @@ def qq_deep_config(tmp_path, monkeypatch):
         "  connection:\n    ping_interval: 20  # 心跳\n"
         "  features:\n    poke_reply: true\n    passive_chat: true\n"
         "  access_control:\n    enabled: false\n    group_whitelist: []\n    user_blacklist: [\"111\", \"222\"]\n"
+        "  message_batching:\n    enabled: true\n"
+        "  official_group_batching:\n    enabled: true\n    burst_window_seconds: 0.6  # 官方群窗口\n"
         "  commands:\n    prefix: \"/\"\n",
         encoding="utf-8",
     )
@@ -652,6 +654,17 @@ def test_list_field_roundtrip(qq_deep_config):
     forms = {f["id"]: f for f in cr.get_forms_overview()}
     gw = next(x for x in forms["qq_access"]["fields"] if x["key"] == "qq.access_control.group_whitelist")
     assert gw["value"] == "100, 200, 300"
+
+
+def test_official_group_batch_form_does_not_change_onebot_settings(qq_deep_config):
+    enabled_key = "qq.official_group_batching.enabled"
+    window_key = "qq.official_group_batching.burst_window_seconds"
+    cr.save_form_values("qq_official_messages", {enabled_key: False, window_key: 0.8})
+    raw = (qq_deep_config / "qq_config.yaml").read_text(encoding="utf-8")
+    qq = yaml.safe_load(raw)["qq"]
+    assert qq["official_group_batching"] == {"enabled": False, "burst_window_seconds": 0.8}
+    assert qq["message_batching"] == {"enabled": True}
+    assert "# 官方群窗口" in raw
 
 
 def test_text_preserve_json_no_reformat(qq_deep_config):

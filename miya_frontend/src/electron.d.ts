@@ -1,3 +1,5 @@
+import type { AppearanceWindowAPI } from './types/appearance-window'
+
 export type FloatingState = 'classic' | 'ball' | 'compact' | 'full'
 
 export interface CaptureSource {
@@ -8,6 +10,7 @@ export interface CaptureSource {
 }
 
 interface CaptureAPI {
+  listWindows: () => Promise<Pick<CaptureSource, 'id' | 'name'>[] | { permission: string }>
   getSources: () => Promise<CaptureSource[] | { permission: string }>
   captureWindow: (sourceId: string) => Promise<string | null>
   openScreenSettings: () => Promise<void>
@@ -123,6 +126,7 @@ export interface ElectronAPI {
   setBounds: (bounds: { x?: number, y?: number, width?: number, height?: number }) => void
   quit: () => void
   showContextMenu: () => void
+  onHidden: (callback: () => void) => () => void
   onMaximized: (callback: (maximized: boolean) => void) => () => void
   downloadUpdate: () => void
   installUpdate: () => void
@@ -143,6 +147,7 @@ declare global {
   interface Window {
     electronAPI?: ElectronAPI
     live2dAPI?: Live2dAPI
+    appearanceWindow?: AppearanceWindowAPI
   }
 }
 

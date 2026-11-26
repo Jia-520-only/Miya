@@ -1,61 +1,172 @@
 <script lang="ts">
-import type { Message, SoulData } from '@/utils/session'
+import type { AppearanceFollowChoice } from '@/types/appearance-window'
+import type { DesktopDisplayReceipt, Message, SoulData } from '@/utils/session'
 import { useEventListener, useStorage } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import API from '@/api/core'
+import API, { type RecollectionMessage } from '@/api/core'
+import ChatAppearanceArt from '@/components/ChatAppearanceArt.vue'
 import MessageItem from '@/components/MessageItem.vue'
+import MiyaCreativeLibrary from '@/components/MiyaCreativeLibrary.vue'
+import { allowMiyaAutonomousDrawing, allowMiyaPictureOffers, creativeResponse, creativeUserId } from '@/utils/miya-creative'
+import { useScreenCompanion } from '@/composables/useScreenCompanion'
 import { CONFIG } from '@/utils/config'
 import { proxySetSoulEmotion, proxySetState } from '@/utils/live2dProxy'
-import { CURRENT_SESSION_ID, formatRelativeTime, getActiveTab, latestEmotion, loadCurrentSession, MESSAGES, newSession, saveMessages, switchSession } from '@/utils/session'
+import { activeTabId, CURRENT_SESSION_ID, formatRelativeTime, getActiveTab, latestEmotion, loadCurrentSession, MESSAGES, newSession, saveMessages, switchSession } from '@/utils/session'
 import { buildEmotionColorMap } from '@/utils/emotionColors'
 import { isPlaying, stop as stopTTS } from '@/utils/tts'
 import { setMessageViewExpanded } from '@/utils/uiState'
 import { apiUrl } from '@/utils/api-url'
 import { useCameraVision } from '@/utils/cameraVision'
 
+const pictureOfferIdPattern = /^[a-f0-9]{32}$/
 const isSending = ref(false)
-const messageQueue: Array<{ content: string, options?: any }> = []
+interface ChatOptions { skill?: string, images?: string[], voiceInput?: boolean, canChooseCompanion?: boolean }
+interface ChatTurn {
+  content: string
+  options?: ChatOptions
+  sessionId: string
+  target: Message[]
+  inputId: string
+  shareId: string | null
+  appearanceContext?: symbol
+}
+const messageQueue: ChatTurn[] = []
+const usesDisplayReceipts = !!window.electronAPI
+const canDrawForAppearance = Boolean(window.appearanceWindow?.showAuthorized)
+const showChatArt = ref(false)
+const showCreativeLibrary = ref(false)
 const ttsEnabled = ref(localStorage.getItem('ttsEnabled') !== 'false')
 let lastAppliedMemoryHash = ''
 const cameraVision = useCameraVision()
+const { canCaptureWindow, canListWindows, companionSessionId, companionBusy } = useScreenCompanion()
+let appearanceContext: symbol | undefined
+let pendingAppearance: { replyId: string, ticket: string } | undefined
+let drawingScope = new AbortController()
+interface DrawingIntent {
+  id: string
+  prompt: string
+  userId: string
+  mode: 'share' | 'draft'
+  ticket?: string
+  signal: AbortSignal
+}
+const drawingIntents = new Map<string, DrawingIntent>()
+
+function validDrawingContext(sessionId: string, intent: DrawingIntent) {
+  return !intent.signal.aborted && allowMiyaAutonomousDrawing.value
+    && !!appearanceContext && sessionId === (CURRENT_SESSION_ID.value || 'default')
+    && intent.userId === creativeUserId() && !companionSessionId.value && !companionBusy.value
+    && document.visibilityState === 'visible'
+}
+
+async function startReplyDrawing(receipt: DesktopDisplayReceipt) {
+  const intent = drawingIntents.get(receipt.replyId)
+  if (!intent)
+    return
+  drawingIntents.delete(receipt.replyId)
+  if (!validDrawingContext(receipt.sessionId, intent))
+    return
+  try {
+    const result = await creativeResponse(await fetch(apiUrl(`/api/desktop/creative/offers/${intent.id}/begin-autonomous`), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: intent.signal,
+      body: JSON.stringify({ session_id: receipt.sessionId, user_id: intent.userId, reply_id: receipt.replyId }),
+    }))
+    const { state } = await result.json()
+    if (intent.mode !== 'share' || state !== 'drawing' || !validDrawingContext(receipt.sessionId, intent))
+      return
+    const message = MESSAGES.value.find(item => item.desktopReceipt?.replyId === receipt.replyId)
+    if (!message)
+      return
+    message.pictureOffer = { id: intent.id, prompt: intent.prompt, userId: intent.userId, state: 'drawing' }
+    if (intent.ticket)
+      drawingIntents.set(receipt.replyId, intent)
+  }
+  catch { /* Autonomous drawing cannot change the text acknowledgement. */ }
+}
+
+function updatePictureOffer(message: Message, offer: NonNullable<Message['pictureOffer']>) {
+  message.pictureOffer = offer
+  const receipt = message.desktopReceipt
+  if (!receipt || offer.state === 'drawing')
+    return
+  const intent = drawingIntents.get(receipt.replyId)
+  drawingIntents.delete(receipt.replyId)
+  if (offer.state === 'ready' && intent?.ticket && intent.id === offer.id && validDrawingContext(receipt.sessionId, intent)) {
+    void window.appearanceWindow?.applyPictureFollow?.(intent.ticket, {
+      id: intent.id, sessionId: receipt.sessionId, replyId: receipt.replyId, userId: intent.userId,
+    }).catch(() => {})
+  }
+}
+
+watch(allowMiyaAutonomousDrawing, () => {
+  drawingScope.abort()
+  drawingScope = new AbortController()
+  drawingIntents.clear()
+  void window.appearanceWindow?.cancelPictureFollow?.().catch(() => {})
+}, { flush: 'sync' })
+
+function resetAppearanceContext(active: boolean) {
+  if (appearanceContext)
+    void window.appearanceWindow?.endFollowContext?.().catch(() => {})
+  pendingAppearance = undefined
+  drawingScope.abort()
+  drawingScope = new AbortController()
+  drawingIntents.clear()
+  appearanceContext = active ? Symbol('chat-appearance') : undefined
+}
+
+function followDisplayedReply(receipt: DesktopDisplayReceipt, expression?: AppearanceFollowChoice) {
+  void startReplyDrawing(receipt)
+  if (pendingAppearance?.replyId !== receipt.replyId)
+    return
+  const { ticket } = pendingAppearance
+  pendingAppearance = undefined
+  if (expression && appearanceContext && receipt.sessionId === (CURRENT_SESSION_ID.value || 'default')
+    && !companionSessionId.value && !companionBusy.value && document.visibilityState === 'visible') {
+    void window.appearanceWindow?.applyFollow?.(ticket, expression).catch(() => {})
+  }
+}
 
 function appendCameraReply(content: string) {
   MESSAGES.value.push({ role: 'assistant', content })
   saveMessages()
 }
 
-async function tryHandleCameraCommand(content: string) {
+function detectCameraCommand(content: string) {
   const normalized = content.trim().replace(/[，。！？,.!?]/g, '')
-  const stopCommand = /(关闭|停止|关掉).*(陪伴视觉|摄像头)|别看我了?|不要看我了?/.test(normalized)
-  const startCommand = /(开启|打开|启动).*(陪伴视觉|摄像头)|(陪我一会|一直陪着我).*(看|视觉)/.test(normalized)
-  const lookCommand = /(一起看|一起观察|同时看看|看看我和屏幕|看看屏幕和我|看屏幕|看看屏幕|看一下屏幕|看看我|看我一眼|看看我现在|看一下我)/.test(normalized)
-  if (!stopCommand && !startCommand && !lookCommand) return false
+  if (/^(?:请)?(?:关闭|停止|关掉)(?:一下)?(?:陪伴视觉|摄像头)$/.test(normalized) || /^(?:别|不要)看我了?$/.test(normalized))
+    return 'stop'
+  if (/^(?:请)?(?:开启|打开|启动)(?:一下)?(?:陪伴视觉|摄像头)$/.test(normalized))
+    return 'start'
+  if (/^(?:请)?(?:看看我和屏幕|看看屏幕和我)$/.test(normalized))
+    return 'lookBoth'
+  if (/^(?:请)?(?:看看我|看我一眼|看看我现在|看一下我)$/.test(normalized))
+    return 'lookAtMe'
+  return null
+}
+
+async function tryHandleCameraCommand(content: string, command: NonNullable<ReturnType<typeof detectCameraCommand>>) {
 
   MESSAGES.value.push({ role: 'user', content })
   saveMessages()
   try {
-    if (stopCommand) {
+    if (command === 'stop') {
       cameraVision.setAlwaysOn(false)
       appendCameraReply('好，陪伴视觉已经关闭，摄像头也停止了。')
-    } else if (startCommand) {
+    } else if (command === 'start') {
       await cameraVision.enableAlwaysOn()
       appendCameraReply('陪伴视觉已经开启。我会在本地持续识别画面变化和动作，状态栏会显示摄像头正在使用。')
     } else {
-      appendCameraReply('我正在同时观察屏幕和你，稍等一下。')
-      const observation = await cameraVision.lookBoth(content)
-      const pending = MESSAGES.value[MESSAGES.value.length - 1]
-      if (pending?.role === 'assistant') pending.content = observation
+      const looksAtBoth = command === 'lookBoth'
+      appendCameraReply(looksAtBoth ? '我看看你和屏幕，稍等一下。' : '我看看你，稍等一下。')
+      const pending = MESSAGES.value[MESSAGES.value.length - 1]!
+      pending.content = await (looksAtBoth ? cameraVision.lookBoth(content) : cameraVision.lookAtMe(content))
       saveMessages()
     }
   } catch (err: any) {
     appendCameraReply(`这次没能打开摄像头：${err?.message || '请检查摄像头权限。'}`)
   }
   return true
-}
-
-function isCameraCommand(content: string) {
-  const normalized = content.trim().replace(/[，。！？,.!?]/g, '')
-  return /(关闭|停止|关掉).*(陪伴视觉|摄像头)|别看我了?|不要看我了?|(开启|打开|启动).*(陪伴视觉|摄像头)|(陪我一会|一直陪着我).*(看|视觉)|(一起看|一起观察|同时看看|看看我和屏幕|看看屏幕和我|看屏幕|看看屏幕|看一下屏幕|看看我|看我一眼|看看我现在|看一下我)/.test(normalized)
 }
 
 function parseEmotionValue(value: unknown): Record<string, unknown> | null {
@@ -73,19 +184,25 @@ function parseEmotionValue(value: unknown): Record<string, unknown> | null {
 
 async function processQueue() {
   if (messageQueue.length === 0 || isSending.value) return
-  const { content, options } = messageQueue.shift()!
-  await chatStreamInternal(content, options)
+  await chatStreamInternal(messageQueue.shift()!)
 }
 
-export function chatStream(content: string, options?: { skill?: string, images?: string[], voiceInput?: boolean }) {
+export function chatStream(content: string, options?: ChatOptions) {
   stopTTS()
-  if (!options?.images?.length && isCameraCommand(content)) {
-    void tryHandleCameraCommand(content)
+  const cameraCommand = !options?.images?.length ? detectCameraCommand(content) : null
+  if (cameraCommand) {
+    void tryHandleCameraCommand(content, cameraCommand)
     return
   }
-  MESSAGES.value.push({ role: 'user', content: options?.images?.length ? `[截图x${options.images.length}] ${content}` : content })
+  const target = MESSAGES.value
+  const inputId = crypto.randomUUID().replaceAll('-', '')
+  const sessionId = CURRENT_SESSION_ID.value || 'default'
+  target.push({
+    role: 'user', content: options?.images?.length ? `[截图x${options.images.length}] ${content}` : content,
+    messageId: usesDisplayReceipts ? inputId : undefined, timestamp: new Date().toISOString(),
+  })
   saveMessages()
-  messageQueue.push({ content, options })
+  messageQueue.push({ content, options, sessionId, inputId, target, shareId: companionSessionId.value, appearanceContext })
   processQueue()
 }
 
@@ -197,27 +314,51 @@ async function fetchSoulData(retryCount = 0, target?: Message) {
   } catch {}
 }
 
-async function chatStreamInternal(content: string, options?: { skill?: string, images?: string[], voiceInput?: boolean }) {
+async function chatStreamInternal({ content, options, target, sessionId, shareId, inputId, appearanceContext: originContext }: ChatTurn) {
   isSending.value = true
-  MESSAGES.value.push({ role: 'assistant', content: '', reasoning: '', generating: true, status: options?.voiceInput ? '理解话语中' : undefined })
-  const message = MESSAGES.value[MESSAGES.value.length - 1]!
-
+  const message: Message = ref<Message>({
+    role: 'assistant', content: '', reasoning: '', generating: true,
+    status: options?.voiceInput ? '理解话语中' : undefined,
+  }).value
+  target.push(message)
   proxySetState('thinking')
-  let contentBuf = ''
-  const pushContent = (text: string) => {
-    contentBuf += text
-    message.content = contentBuf
-    try { localStorage.setItem('miya-messages', JSON.stringify(MESSAGES.value.slice(-200))) } catch {}
-  }
 
-  return API.chatSend({
-    message: content,
-    session_id: CURRENT_SESSION_ID.value ?? 'default',
-    platform: 'desktop',
-    user_id: CONFIG.value.ui?.owner_id || '1523878699',
-    usg_id: CONFIG.value.ui?.desktop_usg_id || 'desktop_user',
-    image_data: (options?.images?.length ?? 0) > 0 ? options!.images![0] : undefined,
-  } as any).then((res: any) => {
+  try {
+    const canChooseCompanion = usesDisplayReceipts && canListWindows && canCaptureWindow && !companionBusy.value
+      && !shareId && !companionSessionId.value && options?.canChooseCompanion && !options.images?.length
+    const canOfferPicture = usesDisplayReceipts && allowMiyaPictureOffers.value
+      && !shareId && !companionSessionId.value && !companionBusy.value && !options?.images?.length
+    const userId = creativeUserId()
+    const inFollowContext = () => originContext && originContext === appearanceContext
+      && sessionId === (CURRENT_SESSION_ID.value || 'default') && userId === creativeUserId()
+      && !shareId && !companionSessionId.value && !companionBusy.value && !options?.images?.length
+      && document.visibilityState === 'visible'
+    const candidate = usesDisplayReceipts && inFollowContext()
+      ? await window.appearanceWindow?.prepareFollow?.().catch(() => null)
+      : null
+    const followOffer = inFollowContext() ? candidate : null
+    const drawingSignal = drawingScope.signal
+    const canDraw = !!(usesDisplayReceipts && allowMiyaAutonomousDrawing.value && inFollowContext())
+    const pictureTicket = canDraw ? await window.appearanceWindow?.preparePictureFollow?.().catch(() => null) : null
+    const res = await API.chatSend({
+      message: content,
+      session_id: sessionId,
+      platform: 'desktop',
+      user_id: CONFIG.value.ui?.owner_id || '1523878699',
+      usg_id: userId,
+      ...(canCaptureWindow ? { screen_companion_session_id: shareId } : {}),
+      ...(canChooseCompanion ? { can_choose_companion_window: true } : {}),
+      ...(canOfferPicture ? { can_offer_miya_picture: true } : {}),
+      ...(canDraw && !drawingSignal.aborted ? { can_draw_miya_picture: true } : {}),
+      ...(followOffer ? { appearance_expressions: followOffer.expressions } : {}),
+      ...(usesDisplayReceipts ? { await_display_receipt: true, input_id: inputId } : {}),
+      image_data: options?.images?.[0],
+    })
+    if (res?.success === false) throw new Error(res.error || '这次没有得到回复')
+    if (usesDisplayReceipts && (
+      res?.session_id !== sessionId || res?.input_id !== inputId || !res?.reply_id || typeof res?.response !== 'string'
+    )) throw new Error('桌面回复未能关联到当前对话，请检查后端版本')
+
     let responseText = ''
     const soulRaw: any = {}
     if (typeof res === 'string' && res.startsWith('data:')) {
@@ -241,32 +382,55 @@ async function chatStreamInternal(content: string, options?: { skill?: string, i
       if (responseSoul && typeof responseSoul === 'object') Object.assign(soulRaw, responseSoul)
     }
 
-    pushContent(responseText || res?.response || JSON.stringify(res))
+    message.content = responseText || res?.response || JSON.stringify(res)
     message.generating = false
     message.status = undefined
-    proxySetState('idle')
-
-    if (Object.keys(soulRaw).length > 0) {
-      applySoulToMessage(soulRaw, message)
-      saveMessages()
+    message.timestamp = res?.timestamp || new Date().toISOString()
+    if (usesDisplayReceipts) {
+      message.messageId = res.reply_id
+      message.replyToMessageId = inputId
+      message.platform = 'desktop'
+      if (followOffer && inFollowContext())
+        pendingAppearance = { replyId: res.reply_id, ticket: followOffer.ticket }
+      message.desktopReceipt = { sessionId, replyId: res.reply_id, state: 'pending' }
+      const expiresIn = res.screen_companion_invitation?.expires_in_ms
+      if (canChooseCompanion && Number.isFinite(expiresIn) && expiresIn > 0)
+        message.companionInvitation = { expiresAt: Date.now() + Math.min(expiresIn, 120_000) }
+      const offer = res.picture_offer
+      if (typeof offer?.id === 'string' && pictureOfferIdPattern.test(offer.id) && typeof offer.prompt === 'string') {
+        if (canDraw && !drawingSignal.aborted && inFollowContext() && (offer.mode === 'share' || offer.mode === 'draft')) {
+          drawingIntents.set(res.reply_id, { id: offer.id, prompt: offer.prompt, userId, mode: offer.mode,
+            ticket: pictureTicket ?? undefined, signal: drawingSignal })
+        }
+        else if (canOfferPicture && (!offer.mode || offer.mode === 'ask')) {
+          message.pictureOffer = { id: offer.id, prompt: offer.prompt, userId, state: 'offered' }
+        }
+      }
     }
-    // The cognitive record can be written just after the response is returned.
-    // Always refresh, even when chat/send did not include an inline soul payload.
-    fetchSoulData(0, message)
-
-    // @ts-expect-error msgListRef declared in <script setup>, merged at runtime
-    nextTick(() => { const el = msgListRef.value; if (el) el.scrollTop = el.scrollHeight })
-    isSending.value = false
-    saveMessages()
-    processQueue()
-  }).catch((err: any) => {
-    message.content = `[连接失败: ${err?.message || '后端未响应'}]`
+    if (Object.keys(soulRaw).length) {
+      if (target === MESSAGES.value) applySoulToMessage(soulRaw, message)
+      else message.soulData = normalizeSoulPayload(soulRaw)
+    }
+    if (!usesDisplayReceipts && target === MESSAGES.value) fetchSoulData(0, message)
+  }
+  catch (error: any) {
+    message.role = 'info'
+    message.content = `[回复未完成：${error?.response?.data?.detail || error?.message || '后端未响应'}]`
     message.generating = false
+    message.localOnly = true
+    message.status = undefined
+  }
+  finally {
+    proxySetState('idle')
+    if (target === MESSAGES.value) {
+      saveMessages()
+      void nextTick(() => window.dispatchEvent(new Event('miya-chat-rendered')))
+    }
     isSending.value = false
-    saveMessages()
-    processQueue()
-  })
+    void processQueue()
+  }
 }
+
 </script>
 
 <script setup lang="ts">
@@ -283,6 +447,9 @@ const expandedInputStyle = ref<Record<string, string>>({})
 const expandedAnchorLeft = ref(8)
 const msgListRef = ref<HTMLDivElement | null>(null)
 const showMoreActions = ref(false)
+const recollectionMode = ref(false)
+const selectedRecollectionIndexes = ref<Set<number>>(new Set())
+const recollectionBusy = ref(false)
 
 function isImeComposing(event: KeyboardEvent) {
   return event.isComposing || (event as any).keyCode === 229
@@ -310,6 +477,7 @@ function toggleTTS() {
 watch(isPlaying, (playing) => { proxySetState(playing ? 'talking' : 'idle') })
 watch(input, () => { nextTick(() => { resizeComposer() }) })
 watch(isExpanded, (value) => { setMessageViewExpanded(value) })
+watch(CURRENT_SESSION_ID, clearRecollectionSelection)
 
 function scrollToBottom() {
   const el = msgListRef.value
@@ -317,10 +485,78 @@ function scrollToBottom() {
 }
 
 const activeMessages = computed(() => getActiveTab().messages)
+const selectableRecollectionIndexes = computed(() => new Set(
+  activeMessages.value
+    .map((message, index) => ({ message, index }))
+    .filter(({ message }) => (
+      (message.role === 'user' || message.role === 'assistant')
+      && !message.generating && !message.localOnly
+      && (!message.desktopReceipt || message.desktopReceipt.state === 'displayed')
+      && Boolean(message.content?.trim())
+    ))
+    .map(({ index }) => index),
+))
+
+function toggleRecollectionMode() {
+  recollectionMode.value = !recollectionMode.value
+  selectedRecollectionIndexes.value = new Set()
+}
+
+function toggleRecollectionMessage(index: number) {
+  if (!selectableRecollectionIndexes.value.has(index)) return
+  const next = new Set(selectedRecollectionIndexes.value)
+  if (next.has(index)) next.delete(index)
+  else next.add(index)
+  selectedRecollectionIndexes.value = next
+}
+
+function clearRecollectionSelection() {
+  recollectionMode.value = false
+  selectedRecollectionIndexes.value = new Set()
+}
+
+async function saveSelectedRecollection() {
+  if (recollectionBusy.value || selectedRecollectionIndexes.value.size === 0) return
+  const title = window.prompt('给这段回忆取个名字', '未命名回忆')?.trim()
+  if (!title) return
+
+  const messages: RecollectionMessage[] = []
+  for (const index of [...selectedRecollectionIndexes.value].sort((a, b) => a - b)) {
+    const message = activeMessages.value[index]
+    if (!message || (message.role !== 'user' && message.role !== 'assistant') || message.generating || message.localOnly || (message.desktopReceipt && message.desktopReceipt.state !== 'displayed') || !message.content?.trim())
+      continue
+    messages.push({
+      role: message.role,
+      content: message.content,
+      sender: message.sender,
+      timestamp: message.timestamp,
+      sourceMessageId: message.messageId,
+    })
+  }
+
+  if (!messages.length) return
+  recollectionBusy.value = true
+  try {
+    await API.createRecollection({
+      title,
+      sessionId: CURRENT_SESSION_ID.value || 'default',
+      messages,
+    })
+    clearRecollectionSelection()
+    pushSystemMessage('已收藏回忆「' + title + '」，之后可以在地球 Online 的剧情里只读回放。')
+  }
+  catch (error: any) {
+    pushSystemMessage('回忆保存失败：' + (error?.response?.data?.detail || error?.message || '请稍后再试'))
+  }
+  finally {
+    recollectionBusy.value = false
+  }
+}
+
 
 function sendMessage() {
   if (!input.value?.trim()) return
-  chatStream(input.value)
+  chatStream(input.value, { canChooseCompanion: true })
   nextTick().then(scrollToBottom)
   input.value = ''
 }
@@ -333,21 +569,32 @@ function pushSystemMessage(content: string): Message {
 }
 
 function dispatchToActiveTab(content: string, options?: { skill?: string, images?: string[], voiceInput?: boolean }) {
-  chatStream(content, options)
+  chatStream(content, { ...options, canChooseCompanion: options?.voiceInput === true })
   nextTick().then(scrollToBottom)
 }
 
+function refreshAppearanceContext() {
+  resetAppearanceContext(!recollectionMode.value && !companionSessionId.value && document.visibilityState === 'visible')
+}
+
+watch([CURRENT_SESSION_ID, activeTabId, recollectionMode, companionSessionId, creativeUserId], refreshAppearanceContext, { flush: 'sync' })
+useEventListener(document, 'visibilitychange', refreshAppearanceContext)
 onMounted(async () => {
+  refreshAppearanceContext()
   await loadCurrentSession()
   // 历史会话打开时也要回填灵魂状态，不能只在发送新消息后请求。
-  fetchSoulData()
+  if (!usesDisplayReceipts) fetchSoulData()
   scrollToBottom()
   nextTick(resizeComposer)
 })
 
-onBeforeUnmount(() => { setMessageViewExpanded(false) })
+onBeforeUnmount(() => {
+  resetAppearanceContext(false)
+  setMessageViewExpanded(false)
+})
 
 useEventListener('token', scrollToBottom)
+useEventListener('miya-chat-rendered', scrollToBottom)
 
 // ── Session history ──
 const showHistory = ref(false)
@@ -368,6 +615,7 @@ function toggleHistory() {
 
 async function handleSwitchSession(id: string) {
   await switchSession(id)
+  clearRecollectionSelection()
   showHistory.value = false
   nextTick().then(scrollToBottom)
 }
@@ -382,6 +630,7 @@ async function handleDeleteSession(id: string) {
 
 function handleNewSession() {
   newSession()
+  clearRecollectionSelection()
   showHistory.value = false
 }
 
@@ -652,23 +901,51 @@ function getEmotionColorMap() { return buildEmotionColorMap() }
 
       <!-- 消息列表 -->
       <div ref="msgListRef" class="right-messages">
+        <div v-if="recollectionMode" class="recollection-toolbar">
+          <span class="recollection-toolbar-title">收藏回忆</span>
+          <span class="recollection-toolbar-count">已选 {{ selectedRecollectionIndexes.size }} 段</span>
+          <span class="recollection-toolbar-hint">点击消息按原顺序留下这一小段</span>
+          <button class="recollection-toolbar-action" :disabled="recollectionBusy || selectedRecollectionIndexes.size === 0" @click="saveSelectedRecollection">{{ recollectionBusy ? '保存中…' : '保存' }}</button>
+          <button class="recollection-toolbar-cancel" :disabled="recollectionBusy" @click="clearRecollectionSelection">取消</button>
+        </div>
         <div class="msg-list">
           <TransitionGroup name="msg-in">
-            <MessageItem
-              v-for="item, index in activeMessages" :key="index"
-              :role="item.role" :content="item.content"
-              :reasoning="item.reasoning" :sender="item.sender"
-              :generating="item.generating" :status="item.status"
-              :tool-events="item.toolEvents"
-              :soul-data="item.soulData"
-              :style="{ '--msg-index': index }"
-            />
+            <div
+              v-for="item, index in activeMessages" :key="item.messageId || index"
+              class="recollection-message-row"
+              :class="{ selectable: recollectionMode && selectableRecollectionIndexes.has(index), selected: selectedRecollectionIndexes.has(index), disabled: recollectionMode && !selectableRecollectionIndexes.has(index) }"
+              @click="recollectionMode && toggleRecollectionMessage(index)"
+            >
+              <button
+                v-if="recollectionMode"
+                class="recollection-check"
+                type="button"
+                :disabled="!selectableRecollectionIndexes.has(index)"
+                :aria-label="selectedRecollectionIndexes.has(index) ? '取消选择这条消息' : '选择这条消息'"
+                @click.stop="toggleRecollectionMessage(index)"
+              >{{ selectedRecollectionIndexes.has(index) ? '✓' : '' }}</button>
+              <MessageItem
+                :role="item.role" :content="item.content"
+                :reasoning="item.reasoning" :sender="item.sender"
+                :generating="item.generating" :status="item.status"
+                :desktop-receipt="item.desktopReceipt"
+                :companion-invitation="!recollectionMode ? item.companionInvitation : undefined"
+                :picture-offer="!recollectionMode ? item.pictureOffer : undefined"
+                :tool-events="item.toolEvents"
+                :soul-data="item.soulData"
+                :style="{ '--msg-index': index }"
+                @picture-offer-change="updatePictureOffer(item, $event)"
+                @desktop-displayed="followDisplayedReply"
+              />
+            </div>
           </TransitionGroup>
         </div>
       </div>
 
       <!-- 输入栏 -->
       <div ref="inputDockRef" class="right-input">
+        <MiyaCreativeLibrary v-if="showCreativeLibrary && usesDisplayReceipts" :key="creativeUserId()" @close="showCreativeLibrary = false" />
+        <ChatAppearanceArt v-if="showChatArt && canDrawForAppearance" :session-id="CURRENT_SESSION_ID || 'default'" @close="showChatArt = false" />
         <div class="input-box">
           <div class="input-main">
             <span class="input-cursor">&gt;</span>
@@ -714,6 +991,13 @@ function getEmotionColorMap() { return buildEmotionColorMap() }
             <button v-if="CONFIG.system.voice_enabled" class="more-item" @click="toggleTTS">
               {{ ttsEnabled ? '♪ 关闭语音播报' : '♪ 开启语音播报' }}
             </button>
+            <button v-if="canDrawForAppearance" class="more-item" @click="showChatArt = !showChatArt; showCreativeLibrary = false; showMoreActions = false">
+              在本对话绘图
+            </button>
+            <button v-if="usesDisplayReceipts" class="more-item" @click="showCreativeLibrary = !showCreativeLibrary; showChatArt = false; showMoreActions = false">
+              弥娅的创作库
+            </button>
+            <button class="more-item" @click="toggleRecollectionMode">✦ {{ recollectionMode ? '退出收藏回忆' : '收藏为回忆' }}</button>
             <button class="more-item" @click="triggerUpload">⇧ 上传文件</button>
           </div>
         </Transition>
@@ -1418,6 +1702,59 @@ function getEmotionColorMap() { return buildEmotionColorMap() }
   gap: 0.7rem;
   padding-bottom: 0.3rem;
 }
+
+.recollection-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0 0 0.65rem;
+  padding: 0.5rem 0.65rem;
+  background: rgba(8, 12, 20, 0.92);
+  border: 1px solid rgba(169, 206, 244, 0.18);
+  backdrop-filter: blur(14px);
+  color: rgba(222, 234, 247, 0.8);
+  font-size: 0.72rem;
+}
+
+.recollection-toolbar-title { color: rgba(224, 239, 255, 0.96); font-weight: 700; }
+.recollection-toolbar-count { color: rgba(154, 201, 241, 0.82); font-family: 'JetBrains Mono', monospace; }
+.recollection-toolbar-hint { flex: 1; color: rgba(190, 198, 210, 0.52); }
+.recollection-toolbar-action,
+.recollection-toolbar-cancel {
+  padding: 0.28rem 0.55rem;
+  border: 1px solid rgba(169, 206, 244, 0.18);
+  background: rgba(96, 167, 225, 0.12);
+  color: rgba(225, 240, 255, 0.9);
+  cursor: pointer;
+  font: inherit;
+}
+.recollection-toolbar-cancel { background: transparent; color: rgba(210, 215, 224, 0.58); }
+.recollection-toolbar-action:disabled,
+.recollection-toolbar-cancel:disabled { opacity: 0.36; cursor: default; }
+
+.recollection-message-row { position: relative; display: flex; align-items: flex-start; gap: 0.45rem; }
+.recollection-message-row > :last-child { min-width: 0; flex: 1; }
+.recollection-message-row.selectable { cursor: pointer; }
+.recollection-message-row.disabled { opacity: 0.62; }
+.recollection-message-row.selected { filter: drop-shadow(0 0 9px rgba(121, 190, 242, 0.18)); }
+.recollection-check {
+  flex: 0 0 1.2rem;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-top: 0.7rem;
+  padding: 0;
+  border: 1px solid rgba(169, 206, 244, 0.35);
+  background: rgba(10, 17, 28, 0.74);
+  color: rgba(222, 242, 255, 0.98);
+  font-size: 0.76rem;
+  line-height: 1rem;
+  cursor: pointer;
+}
+.recollection-message-row.selected .recollection-check { border-color: rgba(139, 211, 255, 0.76); background: rgba(71, 143, 205, 0.42); }
+.recollection-check:disabled { opacity: 0.2; cursor: default; }
 
 /* 消息入场 */
 .msg-in-enter-active {

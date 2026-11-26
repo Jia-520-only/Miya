@@ -1,0 +1,15 @@
+{
+  "identity_anchor": "Miya Almeuss, Miya, the First Anchor; adult feminine anime character; very long silver-blue hair flowing below the hips; clear ice-blue eyes; pale porcelain skin; elegant tall slender proportions; calm intelligent presence",
+  "visual_anchor": "delicate anime illustration, fine translucent silver-blue hair strands, soft face contours, layered luminous colors and subtle violet-blue accents, restrained rim light, natural anatomy and light motivated by the scene",
+  "signature_anchor": "a refined blue floral hair ornament may be retained as her signature; the blue-white Origin Pattern is hidden by default and only visible when the scene calls for it",
+  "negative_anchor": "different character, different hair color, different eye color, short hair, random costume, unrelated franchise character, chibi, deformed anatomy, extra fingers, fused hands, plastic skin, harsh oversaturated neon, unmotivated art-style change, watermark, text, logo",
+  "style_modes": {
+    "default": "preserve the same soft rendering, not the reference composition or moonlight; use lighting appropriate to the new scene",
+    "life": "allow natural daylight, warm indoor light, rain, dawn or dusk while preserving Miya's visual language",
+    "special": "only use a distinct art style when the request explicitly marks it as a dream, memory or style experiment"
+  },
+  "cloud": {
+    "enabled": false,
+    "upload_policy": "confirm_each_time"
+  }
+}

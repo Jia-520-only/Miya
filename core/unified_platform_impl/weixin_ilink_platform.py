@@ -362,6 +362,12 @@ class WeixinIlinkPlatform(MessageMixin, BasePlatform):
 
         logger.debug("[weixin_ilink] 收到消息: %s → %s", from_user_id, text[:50] if text else "(纯媒体)")
 
+        from core.miya_external_appearance import ExternalAppearanceReceipt
+
+        upstream_id = msg.message_id or msg.client_id
+        appearance_receipt = (ExternalAppearanceReceipt(str(upstream_id))
+                              if upstream_id and msg.items and all(item.type == MessageItemType.TEXT for item in msg.items)
+                              else None)
         response = await self.route_to_decision_hub(
             content=text,
             user_id=from_user_id,
@@ -371,11 +377,14 @@ class WeixinIlinkPlatform(MessageMixin, BasePlatform):
             images=images if images else None,
             files=files_ctx if files_ctx else None,
             extra=extra,
+            **({"appearance_receipt": appearance_receipt} if appearance_receipt else {}),
         )
 
         if response and self._client and self._client_ready:
             try:
-                await self._client.send_text(from_user_id, response)
+                receipt = await self._client.send_text(from_user_id, response, context_token=msg.context_token or None)
+                if appearance_receipt and receipt and getattr(receipt, "client_id", None):
+                    appearance_receipt.accepted()
             except Exception as e:
                 logger.error("[weixin_ilink] 发送回复失败: %s", e)
 

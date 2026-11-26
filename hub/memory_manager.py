@@ -121,6 +121,8 @@ class MemoryManager:
                     f"{platform_family(platform)}:{group_id}:{message_id}" if message_id else ""
                 ),
             }
+            if perception.get("_desktop_receipt_required"):
+                event_metadata["source"] = "desktop_turn"
             from memory.privacy import privacy_metadata
 
             event_metadata = privacy_metadata(content, event_metadata)
@@ -554,7 +556,9 @@ class MemoryManager:
                 # 每个回复只记录一条最重要的，避免刷屏
                 break
 
-    async def store_unified_memory(self, perception: Dict, role: str = "user") -> None:
+    async def store_unified_memory(
+        self, perception: Dict, role: str = "user", *, require_success: bool = False,
+    ) -> None:
         """
         存储统一记忆（跨平台）
 
@@ -586,7 +590,7 @@ class MemoryManager:
             extra_meta = perception.get("_meta", {}) if isinstance(perception.get("_meta"), dict) else {}
 
             # 存储到统一记忆系统
-            await (await self._get_bus()).store_dialogue(
+            stored_id = await (await self._get_bus()).store_dialogue(
                 content=content,
                 role=role,
                 user_id=user_id,
@@ -602,23 +606,31 @@ class MemoryManager:
                 },
             )
 
-            # 存储到 MemoryNet
-            if self.memory_net and self.memory_net.conversation_history:
-                await self.memory_net.conversation_history.add_message(
-                    session_id=session_id,
-                    role=role,
-                    content=content,
-                    metadata={
-                        **identity.metadata(),
-                        "platform": platform,
-                        "user_id": user_id,
-                        "sender_name": sender_name,
-                        **extra_meta,
-                    },
-                )
+            if require_success and not stored_id:
+                raise RuntimeError("统一对话记忆未确认写入")
+
+            # The UI/cache is a projection of acknowledged dialogue; a cache
+            # failure must not cause the already-written dialogue to be retried.
+            try:
+                # 存储到 MemoryNet
+                if self.memory_net and self.memory_net.conversation_history:
+                    await self.memory_net.conversation_history.add_message(
+                        session_id=session_id,
+                        role=role,
+                        content=content,
+                        metadata={
+                            **identity.metadata(),
+                            "platform": platform,
+                            "user_id": user_id,
+                            "sender_name": sender_name,
+                            **extra_meta,
+                        },
+                    )
+            except Exception as exc:
+                logger.warning("对话缓存投影失败: %s", exc)
 
             # 【星璇增强】弥娅回复时，自动分析并升级重要自记忆
-            if role == "assistant" and content and len(content.strip()) >= 5:
+            if not require_success and role == "assistant" and content and len(content.strip()) >= 5:
                 user_input = perception.get("content", "") or perception.get("input", "")
                 group_id = ContextIdentity.resolve(
                     user_id, perception.get("group_id", ""), platform
@@ -636,6 +648,8 @@ class MemoryManager:
                     logger.debug(f"[记忆管理器] 弥娅自记忆分析失败: {e}")
 
         except Exception as e:
+            if require_success:
+                raise
             logger.error(f"[记忆管理器] 存储统一记忆失败: {e}")
 
     async def get_conversation_history(

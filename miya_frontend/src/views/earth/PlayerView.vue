@@ -31,8 +31,10 @@ import EarthAPI, {
   type EarthMiyaShop,
   type EarthWorldRoute,
 } from '@/api/earth'
+import API, { type Recollection, type RecollectionMessage } from '@/api/core'
 import Markdown from '@/components/Markdown.vue'
 import { isLegacyBackground } from '@/utils/backgroundAssets'
+import { speak, stop as stopTTS } from '@/utils/tts'
 
 declare global {
   interface Window { maplibregl?: any }
@@ -65,6 +67,19 @@ const weatherQueryBusy = ref(false)
 const weatherQueryResult = ref<EarthWeatherQuery | null>(null)
 const worldShop = ref<EarthWorldShop | null>(null)
 const miyaShop = ref<EarthMiyaShop | null>(null)
+const recollections = ref<Recollection[]>([])
+const selectedRecollectionId = ref('')
+const selectedRecollection = ref<Recollection | null>(null)
+const recollectionMessageIndex = ref(0)
+const recollectionPlaying = ref(false)
+const recollectionLoading = ref(false)
+let recollectionTimer: number | null = null
+let recollectionRequestToken = 0
+const recollectionIllustration = ref('')
+const recollectionIllustrationBusy = ref(false)
+const recollectionIllustrationMissing = ref(false)
+let illustrationRequest: AbortController | undefined
+let recollectionDisposed = false
 
 // 现实世界地图视图状态 (标准 XYZ 瓦片协议，支持全球到街道级缩放)
 const REAL_MAP_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
@@ -968,6 +983,13 @@ async function loadAll() {
     weekly.value = wk
     rates.value = rt
     theme.value = { ...th, background: isLegacyBackground(th.background) ? '' : th.background }
+    recollections.value = await optional('对话回忆', API.listRecollections(), [])
+    if (!selectedRecollectionId.value || !recollections.value.some(item => item.id === selectedRecollectionId.value)) {
+      selectedRecollectionId.value = recollections.value[0]?.id || ''
+      selectedRecollection.value = null
+    }
+    if (selectedRecollectionId.value && !selectedRecollection.value)
+      await selectRecollection(selectedRecollectionId.value)
     // 世界页只展示带来源的现实地图数据。
     realPlaces.value = world.places || []
     worldStatus.value = world.status || null
@@ -1101,6 +1123,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopLiveTracking(false)
   pauseJourneyReplay()
+  recollectionDisposed = true
+  recollectionRequestToken++
+  stopRecollectionPlayback()
+  clearRecollectionIllustration()
   clearMapLibreMarkers()
   mapLibreInstance.value?.remove()
   mapLibreInstance.value = null
@@ -1601,7 +1627,16 @@ function pickCat(c: string) {
 
 // ── 剧情节 · 轮播 ──
 const storyIndex = ref(0)
-const storyMode = ref<'carousel' | 'book'>('carousel')
+const storyMode = ref<'carousel' | 'book' | 'recollections'>('carousel')
+watch([activeSection, storyMode], ([section, mode]) => {
+  if (section !== 4 || mode !== 'recollections') {
+    stopRecollectionPlayback()
+    clearRecollectionIllustration()
+  }
+  else if (selectedRecollection.value?.hasIllustration) {
+    void loadRecollectionIllustration(selectedRecollection.value.id)
+  }
+})
 const storyWindow = computed(() => {
   const s = stories.value
   if (!s.length)
@@ -1614,6 +1649,185 @@ function storyStep(d: number) {
   if (!stories.value.length)
     return
   storyIndex.value = ((storyIndex.value + d) % stories.value.length + stories.value.length) % stories.value.length
+}
+
+const recollectionMessages = computed(() => selectedRecollection.value?.messages || [])
+const recollectionCurrentMessage = computed(() => recollectionMessages.value[recollectionMessageIndex.value] || null)
+
+function clearRecollectionTimer() {
+  if (recollectionTimer !== null) {
+    window.clearTimeout(recollectionTimer)
+    recollectionTimer = null
+  }
+}
+
+function stopRecollectionPlayback() {
+  clearRecollectionTimer()
+  recollectionPlaying.value = false
+  stopTTS()
+}
+
+function recollectionDelay(message: RecollectionMessage) {
+  return Math.min(6500, Math.max(2200, 1800 + message.content.length * 35))
+}
+
+function advanceRecollection() {
+  if (!recollectionPlaying.value)
+    return
+  if (recollectionMessageIndex.value >= recollectionMessages.value.length - 1) {
+    stopRecollectionPlayback()
+    return
+  }
+  recollectionMessageIndex.value += 1
+  recollectionTimer = window.setTimeout(advanceRecollection, recollectionDelay(recollectionCurrentMessage.value!))
+}
+
+function toggleRecollectionPlayback() {
+  if (!recollectionMessages.value.length)
+    return
+  if (recollectionPlaying.value) {
+    stopRecollectionPlayback()
+    return
+  }
+  recollectionPlaying.value = true
+  recollectionTimer = window.setTimeout(advanceRecollection, recollectionDelay(recollectionCurrentMessage.value!))
+}
+
+function stepRecollection(d: number) {
+  if (!recollectionMessages.value.length)
+    return
+  stopRecollectionPlayback()
+  recollectionMessageIndex.value = Math.max(0, Math.min(recollectionMessages.value.length - 1, recollectionMessageIndex.value + d))
+}
+
+function restartRecollection() {
+  if (!recollectionMessages.value.length)
+    return
+  stopRecollectionPlayback()
+  recollectionMessageIndex.value = 0
+}
+
+function clearRecollectionIllustration() {
+  illustrationRequest?.abort()
+  illustrationRequest = undefined
+  if (recollectionIllustration.value)
+    URL.revokeObjectURL(recollectionIllustration.value)
+  recollectionIllustration.value = ''
+  recollectionIllustrationMissing.value = false
+}
+
+async function loadRecollectionIllustration(id: string) {
+  clearRecollectionIllustration()
+  if (recollectionDisposed || activeSection.value !== 4 || storyMode.value !== 'recollections')
+    return
+  const request = new AbortController()
+  illustrationRequest = request
+  try {
+    const image = await API.getRecollectionIllustration(id, request.signal)
+    if (!request.signal.aborted && selectedRecollectionId.value === id)
+      recollectionIllustration.value = URL.createObjectURL(image)
+  }
+  catch {
+    if (!request.signal.aborted && selectedRecollectionId.value === id)
+      recollectionIllustrationMissing.value = true
+  }
+}
+
+async function changeRecollectionIllustration(file?: File) {
+  const id = selectedRecollection.value?.id
+  if (!id || recollectionIllustrationBusy.value)
+    return
+  if (file && (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024)) {
+    showToast('请选择不超过 8 MB 的 PNG、JPEG 或 WebP 图片')
+    return
+  }
+  recollectionIllustrationBusy.value = true
+  try {
+    if (file)
+      await API.setRecollectionIllustration(id, file)
+    else
+      await API.removeRecollectionIllustration(id)
+    if (recollectionDisposed || selectedRecollection.value?.id !== id || selectedRecollectionId.value !== id)
+      return
+    selectedRecollection.value = { ...selectedRecollection.value, hasIllustration: Boolean(file) }
+    if (file)
+      await loadRecollectionIllustration(id)
+    else
+      clearRecollectionIllustration()
+  }
+  catch (error: any) {
+    if (!recollectionDisposed && selectedRecollectionId.value === id)
+      showToast(error?.response?.data?.detail || '回忆配图未更新')
+  }
+  finally {
+    recollectionIllustrationBusy.value = false
+  }
+}
+
+function pickRecollectionIllustration(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file)
+    void changeRecollectionIllustration(file)
+}
+
+async function selectRecollection(id: string) {
+  if (!id || id === selectedRecollectionId.value && selectedRecollection.value)
+    return
+  const requestToken = ++recollectionRequestToken
+  stopRecollectionPlayback()
+  clearRecollectionIllustration()
+  selectedRecollectionId.value = id
+  selectedRecollection.value = null
+  recollectionLoading.value = true
+  try {
+    const recollection = await API.getRecollection(id)
+    if (requestToken !== recollectionRequestToken)
+      return
+    selectedRecollection.value = recollection
+    recollectionMessageIndex.value = 0
+    if (recollection.hasIllustration)
+      void loadRecollectionIllustration(id)
+  }
+  catch (e: any) {
+    if (requestToken !== recollectionRequestToken)
+      return
+    selectedRecollection.value = null
+    showToast(e?.response?.data?.detail || '回忆读取失败')
+  }
+  finally {
+    if (requestToken === recollectionRequestToken)
+      recollectionLoading.value = false
+  }
+}
+
+async function loadRecollections() {
+  try {
+    recollections.value = await API.listRecollections()
+    if (selectedRecollectionId.value && selectedRecollection.value && recollections.value.some(item => item.id === selectedRecollectionId.value))
+      return
+    selectedRecollectionId.value = recollections.value[0]?.id || ''
+    selectedRecollection.value = null
+    if (selectedRecollectionId.value)
+      await selectRecollection(selectedRecollectionId.value)
+  }
+  catch {
+    recollections.value = []
+  }
+}
+
+async function replayRecollectionMessage() {
+  const message = recollectionCurrentMessage.value
+  if (!message?.content.trim())
+    return
+  stopRecollectionPlayback()
+  try {
+    await speak(message.content)
+  }
+  catch {
+    showToast('重新朗读失败，请检查语音服务')
+  }
 }
 
 // ── 档案节 · 编辑玩家卡 ──
@@ -2292,6 +2506,7 @@ function achievementShown(a: EarthAchievement) {
         <div class="pv-story-mode">
           <button class="pv-story-mode-btn" :class="{ active: storyMode === 'carousel' }" @click="storyMode = 'carousel'">◈ 轮播模式</button>
           <button class="pv-story-mode-btn" :class="{ active: storyMode === 'book' }" @click="storyMode = 'book'">≋ 书本模式</button>
+          <button class="pv-story-mode-btn" :class="{ active: storyMode === 'recollections' }" @click="storyMode = 'recollections'; loadRecollections()">✦ 对话回忆</button>
         </div>
 
         <!-- 轮播模式 (仿鸣潮 Lore) -->
@@ -2363,6 +2578,73 @@ function achievementShown(a: EarthAchievement) {
             </div>
             <button class="pv-story-arrow" :disabled="stories.length < 2" @click="storyStep(1)">›</button>
           </div>
+        </div>
+
+        <!-- 真实对话回忆：只读逐句回放，不写回聊天记录 -->
+        <div v-else-if="storyMode === 'recollections'" class="pv-recollection-view">
+          <aside class="pv-recollection-list">
+            <div class="pv-recollection-list-head">
+              <span class="pv-story-archive-en">CONVERSATION REPLAY</span>
+              <strong>对话回忆</strong>
+              <small>从聊天里亲手留下的片段</small>
+            </div>
+            <button
+              v-for="item in recollections"
+              :key="item.id"
+              type="button"
+              class="pv-recollection-item"
+              :class="{ active: selectedRecollectionId === item.id }"
+              @click="selectRecollection(item.id)"
+            >
+              <span class="pv-recollection-item-mark">✦</span>
+              <span class="pv-recollection-item-copy">
+                <strong>{{ item.title }}</strong>
+                <small>{{ item.messageCount || 0 }} 句 · {{ formatDate(item.firstMessageAt || item.createdAt) }}</small>
+              </span>
+            </button>
+            <div v-if="!recollections.length" class="pv-empty">还没有收藏的对话回忆。回到聊天页，从消息菜单里收藏一小段吧。</div>
+          </aside>
+
+          <article class="pv-recollection-reader">
+            <div v-if="recollectionLoading" class="pv-recollection-empty">正在打开这段回忆…</div>
+            <template v-else-if="selectedRecollection && recollectionCurrentMessage">
+              <header class="pv-recollection-reader-head">
+                <div>
+                  <span class="pv-story-archive-en">READ ONLY · {{ String(recollectionMessageIndex + 1).padStart(2, '0') }} / {{ String(recollectionMessages.length).padStart(2, '0') }}</span>
+                  <h3>{{ selectedRecollection.title }}</h3>
+                </div>
+                <span class="pv-recollection-reader-date">{{ recollectionCurrentMessage.timestamp ? formatDate(recollectionCurrentMessage.timestamp) : `收藏于 ${formatDate(selectedRecollection.createdAt)}` }}</span>
+              </header>
+              <figure v-if="recollectionIllustration" class="pv-recollection-illustration">
+                <img :src="recollectionIllustration" alt="为这段回忆添加的配图" @error="clearRecollectionIllustration(); recollectionIllustrationMissing = true">
+                <figcaption>回忆配图 · 后来添加，不是当时的画面</figcaption>
+              </figure>
+              <p v-else-if="recollectionIllustrationMissing" class="pv-recollection-illustration-note" role="status">配图暂不可用，仍可照常重温原话。</p>
+              <div class="pv-recollection-dialogue">
+                <div class="pv-recollection-speaker">{{ recollectionCurrentMessage.role === 'assistant' ? (recollectionCurrentMessage.sender || '弥娅') : (recollectionCurrentMessage.sender || '你') }}</div>
+                <p>{{ recollectionCurrentMessage.content }}</p>
+              </div>
+              <div class="pv-recollection-reader-foot">
+                <button class="pv-btn-ghost" :disabled="recollectionMessageIndex === 0" @click="stepRecollection(-1)">‹ 上一句</button>
+                <button class="pv-recollection-play" :class="{ playing: recollectionPlaying }" @click="toggleRecollectionPlayback">{{ recollectionPlaying ? 'Ⅱ 暂停' : '▶ 字幕回放' }}</button>
+                <button class="pv-btn-ghost" :disabled="recollectionMessageIndex >= recollectionMessages.length - 1" @click="stepRecollection(1)">下一句 ›</button>
+              </div>
+              <div class="pv-recollection-actions">
+                <button class="pv-btn-ghost" @click="restartRecollection">↺ 从头开始</button>
+                <button class="pv-btn-ghost" @click="replayRecollectionMessage">♪ 重新朗读（新合成）</button>
+                <span>未保存原声 · 朗读不改变对话</span>
+              </div>
+              <div class="pv-recollection-actions">
+                <label class="pv-recollection-upload">
+                  <input type="file" accept="image/png,image/jpeg,image/webp" :disabled="recollectionIllustrationBusy" @change="pickRecollectionIllustration">
+                  {{ selectedRecollection.hasIllustration ? '更换回忆配图' : '添加回忆配图' }}
+                </label>
+                <button v-if="selectedRecollection.hasIllustration" type="button" class="pv-btn-ghost" :disabled="recollectionIllustrationBusy" @click="changeRecollectionIllustration()">移除配图</button>
+                <span>配图与原对话分开保存</span>
+              </div>
+            </template>
+            <div v-else class="pv-recollection-empty">从左侧选择一段回忆，弥娅会按当时的顺序陪你再看一遍。</div>
+          </article>
         </div>
 
         <!-- 书本模式 (对开书页: 左目录右正文) -->
@@ -4201,6 +4483,55 @@ function achievementShown(a: EarthAchievement) {
 /* ═══ 剧情 (仿 Lore) ═══ */
 .pv-story { background: radial-gradient(ellipse at 30% 20%, color-mix(in srgb, var(--pv-gold) 6%, transparent), transparent 50%), rgba(7, 8, 12, 0.78); }
 .pv-story-wrap { width: 90%; min-height: 82%; display: flex; gap: 2rem; align-items: center; }
+.pv-recollection-view {
+  width: 90%;
+  min-height: 76%;
+  display: grid;
+  grid-template-columns: minmax(220px, 0.85fr) minmax(0, 2fr);
+  gap: 1rem;
+  align-items: stretch;
+}
+.pv-recollection-list,
+.pv-recollection-reader {
+  min-height: 420px;
+  border: 1px solid color-mix(in srgb, var(--pv-gold) 30%, transparent);
+  background: rgba(7, 8, 12, 0.72);
+}
+.pv-recollection-list { padding: 1rem; overflow: auto; }
+.pv-recollection-list-head { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.2rem 0.2rem 0.9rem; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+.pv-recollection-list-head strong { color: var(--pv-gold); font-size: 1.1rem; letter-spacing: 0.12em; }
+.pv-recollection-list-head small { color: rgba(255, 255, 255, 0.48); font-size: 0.7rem; }
+.pv-recollection-item { width: 100%; display: flex; align-items: flex-start; gap: 0.65rem; padding: 0.75rem 0.35rem; border: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.pv-recollection-item:hover, .pv-recollection-item.active { background: color-mix(in srgb, var(--pv-gold) 8%, transparent); }
+.pv-recollection-item-mark { color: var(--pv-gold); }
+.pv-recollection-item-copy { min-width: 0; display: flex; flex-direction: column; gap: 0.28rem; }
+.pv-recollection-item-copy strong { overflow: hidden; color: rgba(255, 255, 255, 0.86); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
+.pv-recollection-item-copy small { color: rgba(255, 255, 255, 0.44); font-size: 0.65rem; }
+.pv-recollection-reader { display: flex; flex-direction: column; justify-content: space-between; padding: clamp(1.2rem, 3vw, 2.5rem); background: radial-gradient(circle at 78% 18%, color-mix(in srgb, var(--pv-gold) 12%, transparent), transparent 35%), rgba(7, 8, 12, 0.72); }
+.pv-recollection-reader-head { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding-bottom: 1rem; }
+.pv-recollection-reader-head h3 { margin: 0.5rem 0 0; color: #f0e6cf; font-size: clamp(1.15rem, 2vw, 1.65rem); font-weight: 500; }
+.pv-recollection-reader-date { color: rgba(255, 255, 255, 0.46); font-size: 0.68rem; white-space: nowrap; }
+.pv-recollection-illustration { align-self: center; display: grid; justify-items: center; gap: 0.4rem; margin: 0.65rem 0; width: min(100%, 560px); }
+.pv-recollection-illustration img { display: block; max-width: 100%; max-height: min(24vh, 220px); object-fit: contain; }
+.pv-recollection-illustration figcaption, .pv-recollection-illustration-note { color: rgba(255, 255, 255, 0.68); font-size: 0.72rem; }
+.pv-recollection-upload { position: relative; color: var(--pv-gold-light); padding: 0.4rem; cursor: pointer; font-size: 0.76rem; }
+.pv-recollection-upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.pv-recollection-upload:focus-within { outline: 2px solid var(--pv-gold-light); }
+.pv-recollection-upload:has(:disabled) { opacity: 0.5; }
+.pv-recollection-dialogue { align-self: center; width: min(680px, 100%); padding: 1.5rem 1.7rem; border-left: 2px solid var(--pv-gold); background: rgba(0, 0, 0, 0.22); }
+.pv-recollection-speaker { margin-bottom: 0.8rem; color: var(--pv-gold); font-size: 0.72rem; letter-spacing: 0.15em; }
+.pv-recollection-dialogue p { margin: 0; color: rgba(255, 255, 255, 0.88); font-size: clamp(1rem, 1.8vw, 1.3rem); line-height: 1.9; white-space: pre-wrap; }
+.pv-recollection-reader-foot, .pv-recollection-actions { display: flex; align-items: center; justify-content: center; gap: 0.7rem; flex-wrap: wrap; }
+.pv-recollection-play { min-width: 92px; padding: 0.45rem 0.85rem; border: 1px solid var(--pv-gold); background: color-mix(in srgb, var(--pv-gold) 15%, transparent); color: var(--pv-gold-light); cursor: pointer; }
+.pv-recollection-play.playing { background: color-mix(in srgb, var(--pv-gold) 28%, transparent); }
+.pv-recollection-actions { justify-content: flex-end; margin-top: 0.4rem; }
+.pv-recollection-actions span { color: rgba(255, 255, 255, 0.4); font-size: 0.64rem; }
+.pv-recollection-empty { display: grid; min-height: 260px; place-items: center; color: rgba(255, 255, 255, 0.48); font-size: 0.82rem; text-align: center; }
+@media (max-width: 760px) {
+  .pv-recollection-view { grid-template-columns: 1fr; width: 94%; }
+  .pv-recollection-list { min-height: auto; max-height: 220px; }
+  .pv-recollection-reader { min-height: 420px; }
+}
 /* 书本模式是"一屏阅读器"隐喻: 固定一屏高度, 目录/正文在书页内滚动 */
 .pv-section.pv-story:has(.pv-book) { height: 100%; }
 .pv-story-left { flex: 4; min-width: 0; display: flex; height: 100%; align-items: center; }

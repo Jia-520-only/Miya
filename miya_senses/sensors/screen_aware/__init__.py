@@ -23,6 +23,7 @@ Token 消耗策略 (v2.1 + OCR):
 import asyncio
 import hashlib
 import io
+import math
 import logging
 import os
 import threading
@@ -487,7 +488,62 @@ class ScreenAwareProactive:
 
         from paddleocr import PaddleOCR
 
-        return PaddleOCR(lang="ch")
+        # The Windows CPU backend can fail on PIR attributes with oneDNN enabled.
+        return PaddleOCR(lang="ch", enable_mkldnn=os.name != "nt")
+
+    @staticmethod
+    def _normalize_ocr_lines(result: Any) -> list[tuple[Any, Any, Any]]:
+        """Normalize PaddleOCR 3.x and legacy OCR results into line tuples."""
+        if result is None:
+            return []
+        page: Any = result
+        if isinstance(result, dict):
+            page = result
+        elif isinstance(result, (list, tuple)):
+            if not result:
+                return []
+            first = result[0]
+            is_legacy_line = (
+                isinstance(first, (list, tuple))
+                and len(first) >= 2
+                and isinstance(first[1], (list, tuple))
+            )
+            page = result if is_legacy_line else first
+        else:
+            page = getattr(result, "json", None)
+            if callable(page):
+                page = page()
+
+        if isinstance(page, dict):
+            nested = page.get("res")
+            if isinstance(nested, dict):
+                page = nested
+            polygons = page.get("rec_polys")
+            if polygons is None:
+                polygons = page.get("dt_polys")
+            texts = page.get("rec_texts")
+            if texts is None:
+                texts = page.get("texts")
+            scores = page.get("rec_scores")
+            if scores is None:
+                scores = page.get("scores")
+            if polygons is None or texts is None:
+                return []
+            if scores is None:
+                scores = [0.0] * len(texts)
+            return list(zip(polygons, texts, scores))
+
+        lines: list[tuple[Any, Any, Any]] = []
+        if not isinstance(page, (list, tuple)):
+            return lines
+        for line in page:
+            if not isinstance(line, (list, tuple)) or len(line) < 2:
+                continue
+            pair = line[1]
+            if not isinstance(pair, (list, tuple)) or not pair:
+                continue
+            lines.append((line[0], pair[0], pair[1] if len(pair) > 1 else 0.0))
+        return lines
 
     def _analyze_with_ocr(self, img_bytes: bytes) -> tuple[str, float]:
         """
@@ -506,22 +562,41 @@ class ScreenAwareProactive:
 
         try:
             img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            pixels = __import__("numpy").array(img)
             with self._ocr_inference_lock:
-                result = engine.ocr(__import__("numpy").array(img), cls=False)
-            if not result or not result[0]:
+                if hasattr(engine, "predict"):
+                    result = engine.predict(
+                        pixels[:, :, ::-1].copy(),
+                        use_doc_orientation_classify=False,
+                        use_doc_unwarping=False,
+                        use_textline_orientation=False,
+                    )
+                else:
+                    result = engine.ocr(pixels, cls=False)
+            if not result:
                 return "", 0.0, []
 
+            lines = self._normalize_ocr_lines(result)
             blocks: list[dict[str, Any]] = []
             confidences: list[float] = []
-            for line in result[0]:
-                if not line or len(line) < 2 or not line[1]:
-                    continue
-                text = str(line[1][0]).strip()
-                confidence = float(line[1][1]) if len(line[1]) > 1 else 0.0
+            for box_value, text_value, confidence_value in lines:
+                text = str(text_value or "").strip()
                 if len(text) < 2:
                     continue
                 try:
-                    box = [[float(point[0]), float(point[1])] for point in line[0]]
+                    confidence = float(confidence_value)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                if not math.isfinite(confidence):
+                    confidence = 0.0
+                try:
+                    if isinstance(box_value, (list, tuple)) and len(box_value) == 4 and all(
+                        isinstance(value, (int, float)) for value in box_value
+                    ):
+                        x1, y1, x2, y2 = (float(value) for value in box_value)
+                        box = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+                    else:
+                        box = [[float(point[0]), float(point[1])] for point in box_value]
                 except (TypeError, ValueError, IndexError):
                     box = []
                 blocks.append({"text": text, "confidence": confidence, "box": box})

@@ -95,6 +95,11 @@ class ContextAssembler:
                     messages = await self.history_manager.get_history(session_id, limit=limit)
                     for message in messages or []:
                         metadata = dict(getattr(message, "metadata", {}) or {})
+                        if identity.explicit_session and identity.platform == "desktop":
+                            owner = metadata.get("canonical_user_id") or metadata.get("user_id")
+                            stored_platform = metadata.get("platform") or metadata.get("source_platform")
+                            if (owner and owner not in identity.aliases) or stored_platform not in {None, "desktop"}:
+                                continue
                         cached_group = identity.group_id if session_id.startswith(f"group_{identity.group_id}_") else ""
                         metadata.setdefault("group_id", cached_group)
                         metadata.setdefault("conversation_scope", "group" if cached_group else "private")
@@ -115,6 +120,11 @@ class ContextAssembler:
                 history = await get_dialogue_history(group_id=identity.group_id, platforms=platforms, limit=limit)
                 user_history = await get_dialogue_history(user_id=identity.user_id, limit=limit)
                 history = list({id(message): message for message in [*history, *user_history]}.values())
+            elif identity.explicit_session and identity.platform == "desktop":
+                # Keep personal recall available through MemoryBus, but never
+                # mix other chats into an explicitly selected desktop transcript.
+                history = await get_dialogue_history(session_id=identity.session_id, platform="desktop", limit=limit)
+                history = [m for m in (history or []) if getattr(m, "user_id", identity.user_id) in identity.aliases]
             elif identity.explicit_session:
                 history = await get_dialogue_history(session_id=identity.session_id, limit=limit)
                 user_history = await get_dialogue_history(user_id=identity.user_id, limit=limit)
@@ -122,6 +132,12 @@ class ContextAssembler:
             else:
                 history = await get_dialogue_history(user_id=identity.user_id, limit=limit)
             sources.extend(("unified", message) for message in history or [])
+            if identity.platform == "qqofficial" and not identity.group_id:
+                private_history = await get_dialogue_history(
+                    session_id=identity.session_id, platform=identity.platform,
+                    private_only=True, limit=limit,
+                )
+                sources.extend(("unified", message) for message in private_history or [])
         except Exception as exc:
             logger.warning("[ContextAssembler] 统一对话读取失败: %s", exc)
 
@@ -179,6 +195,13 @@ class ContextAssembler:
             metadata.setdefault("group_id", group)
             metadata.setdefault("platform", getattr(message, "platform", "") or identity.platform)
             metadata.setdefault("conversation_scope", "group" if group else "private")
+            receipt_session = metadata.get("receipt_private_session")
+            if receipt_session and (
+                identity.group_id or receipt_session != identity.session_id
+                or metadata["platform"] != identity.platform
+                or metadata.get("canonical_user_id") not in identity.aliases
+            ):
+                continue
             if identity.group_id:
                 # The user timeline spans private chats and other groups. Other
                 # members enter through the current group's query/archive only.
@@ -199,6 +222,8 @@ class ContextAssembler:
 
             duplicate = next((previous for previous_origin, previous in result if (
                 previous_origin != origin and previous.role == role and previous.content == content
+                and not (identity.explicit_session and identity.platform == "desktop"
+                         and metadata.get("memory_event_id") and previous.metadata.get("memory_event_id"))
                 and (
                     effective_group_id(previous) == group
                     or (previous_origin == "cache" and bool(identity.group_id))

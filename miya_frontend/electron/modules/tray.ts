@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { app, Menu, nativeImage, Tray } from 'electron'
 import { getMainWindow } from './window'
+import { toggleAppearanceWindow } from './appearance-window'
 
 let tray: Tray | null = null
 
@@ -39,6 +40,7 @@ export function createTray(): Tray {
         }
       },
     },
+    { label: '打开 / 隐藏形象展示', click: toggleAppearanceWindow },
     { type: 'separator' },
     {
       label: '退出',

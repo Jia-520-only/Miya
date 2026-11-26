@@ -1,14 +1,16 @@
 import asyncio
 import json
 import shutil
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
+from PIL import Image
 
 from mcpserver.art_service.comfyui import ComfyUIWorkshop
-from mcpserver.art_service.comfy_workflows import build_api_prompt, search_workflows
+from mcpserver.art_service.comfy_workflows import _normalize_legacy_widgets, build_api_prompt, search_workflows
 from mcpserver.art_service.service import ArtService
 
 
@@ -62,6 +64,196 @@ def test_video_defaults_and_user_values(workshop):
     assert graph["1"]["inputs"]["audio_mode"] == "静音 · 最快"
     assert graph["10"]["class_type"] == "LoadImage"
     assert workshop._workflow("video")["10"]["inputs"]["image"] == ""
+
+
+def test_miya_free_builds_identity_anchored_prompt(workshop):
+    graph = workshop.build_prompt(
+        "miya_free",
+        "坐在窗边读书，肩线自然放松",
+        {
+            "state": "有点困，但在等佳回来",
+            "scene": "夜里的房间",
+            "outfit": "柔软的白蓝色家居服",
+            "lighting": "窗外月光和一盏很弱的暖灯",
+            "style_mode": "life",
+            "origin_pattern": True,
+            "seed": 42,
+        },
+    )
+    positive = graph["6"]["inputs"]["text"]
+    negative = graph["7"]["inputs"]["text"]
+    assert "Miya Almeuss" in positive
+    assert "silver-blue" in positive
+    assert "有点困" in positive
+    assert "Origin Pattern visible" in positive
+    assert "different character" in negative
+    assert graph["3"]["inputs"]["seed"] == 42
+    assert graph["9"]["inputs"]["filename_prefix"] == "Miya/creative/free_pose"
+
+
+def test_miya_free_assist_prompt_is_local_and_explicitly_private(workshop):
+    result = asyncio.run(
+        workshop.handle(
+            {
+                "action": "assist_prompt",
+                "workflow": "miya_free",
+                "prompt": "在雨天撑伞回家",
+                "parameters_json": json.dumps({"state": "想念佳", "style_mode": "life"}),
+            }
+        )
+    )
+    assert result["status"] == "success"
+    assert result["reference_uploaded"] is False
+    assert result["reference_policy"] == "local_prompt_only"
+    assert "在雨天撑伞回家" in result["prompt"]
+
+
+def test_miya_free_rejects_empty_request(workshop):
+    with pytest.raises(ValueError, match="至少需要提供"):
+        workshop.build_prompt("miya_free", "", {})
+
+
+def test_miya_free_generate_records_creative_metadata(workshop, monkeypatch):
+    prompt_id = str(uuid4())
+
+    def handler(request):
+        data = json.loads(request.content)
+        assert "Miya Almeuss" in data["prompt"]["6"]["inputs"]["text"]
+        return httpx.Response(200, json={"prompt_id": prompt_id})
+
+    mock_client(monkeypatch, handler)
+    result = asyncio.run(
+        workshop.handle(
+            {
+                "action": "generate",
+                "workflow": "miya_free",
+                "prompt": "在窗边安静地等佳",
+                "parameters_json": json.dumps({"state": "温柔而平静", "seed": 7}),
+            }
+        )
+    )
+    assert result["status"] == "queued"
+    task = json.loads((workshop.data_dir / prompt_id / "task.json").read_text(encoding="utf-8"))
+    assert task["mode"] == "free_pose"
+    assert task["reference_policy"] == "local_prompt_only"
+    assert task["reference_uploaded"] is False
+
+
+def test_miya_reference_builds_qwen_edit_graph(workshop):
+    graph = workshop.build_prompt(
+        "miya_reference",
+        "让弥娅站在雨后的窗边，身体转向窗外，回头看向画面，姿态自然",
+        {
+            "reference_image": "miya_moonlight_v1_reference.png",
+            "state": "安静而有一点想念",
+            "scene": "雨后的室内窗边",
+            "outfit": "白蓝色柔软针织外套和长裙",
+            "style_mode": "life",
+            "origin_pattern": False,
+            "width": 768,
+            "height": 896,
+            "seed": 43780621,
+        },
+    )
+    assert graph["1"]["class_type"] == "UNETLoader"
+    assert graph["1"]["inputs"]["unet_name"] == "qwen_image_2.1_int8_convrot.safetensors"
+    assert graph["5"]["inputs"]["image"] == "miya_moonlight_v1_reference.png"
+    assert graph["6"]["inputs"]["images.image_1"] == ["5", 0]
+    assert "Miya Almeuss" in graph["6"]["inputs"]["prompt"]
+    assert "身体转向窗外" in graph["6"]["inputs"]["prompt"]
+    assert graph["7"]["inputs"]["height"] == 896
+    assert graph["8"]["inputs"]["seed"] == 43780621
+    assert graph["10"]["inputs"]["filename_prefix"] == "Miya/creative/reference_pose"
+
+
+def test_miya_reference_requires_a_real_reference_asset(workshop):
+    with pytest.raises(ValueError, match="参考图创作需要"):
+        workshop.build_prompt("miya_reference", "换一个自然站姿", {"reference_image": "__none__"})
+
+
+def test_miya_reference_role_order_and_sparse_slots(workshop):
+    graph = workshop.build_prompt("miya_reference", "看书", {
+        "reference_image": "miya/main.png",
+        "identity_reference_3": "miya/profile.webp",
+        "scene_reference": "miya/room.jpg",
+        "pose_reference": "miya/pose.png",
+        "resolution": 768,
+    })
+    inputs = graph["6"]["inputs"]
+    assert [inputs[f"images.image_{i}"] for i in range(1, 5)] == [["5", 0], ["12", 0], ["13", 0], ["14", 0]]
+    assert "images.image_5" not in inputs and "11" not in graph
+    assert "图3：只参考空间" in inputs["prompt"] and "图4：只参考朝向" in inputs["prompt"]
+    assert graph["5"]["inputs"]["image"] == "miya/main.png"
+    assert inputs["resolution"] == 768
+    assert "13" not in workshop.build_prompt("miya_reference", "看书", {})
+
+
+@pytest.mark.parametrize("parameters", [
+    {"scene_reference": "https://example.com/room.png"},
+    {"pose_reference": "../pose.png"},
+    {"identity_reference_2": "C:/temp/face.png"},
+    {"scene_reference": "miya/scene.mp4"},
+    {"reference_image": "miya/song.wav"},
+    {"identity_reference_3": ["6", 0]},
+    {"allow_transparency": "true"},
+    {"resolution": 765},
+])
+def test_miya_reference_rejects_invalid_options(workshop, parameters):
+    with pytest.raises(ValueError):
+        workshop.build_prompt("miya_reference", "看书", parameters)
+
+
+@pytest.mark.parametrize(("alpha", "allow", "expected"), [
+    (0, False, "unexpected_transparency"),
+    (15, False, "unexpected_transparency"),
+    (254, False, None),
+    (0, True, None),
+    (None, True, "invalid_png"),
+])
+def test_miya_reference_checks_delivery_and_records_roles(workshop, monkeypatch, alpha, allow, expected):
+    prompt_id = str(uuid4())
+    visits = []
+    payload = b"not a png"
+    if alpha is not None:
+        image = Image.new("RGBA", (8, 8), (0, 100, 200, 255))
+        image.putpixel((4, 4), (0, 100, 200, alpha))
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        payload = buffer.getvalue()
+
+    def handler(request):
+        visits.append(request.url.path)
+        assert request.url.host == "127.0.0.1"
+        if request.url.path == "/prompt":
+            graph = json.loads(request.content)["prompt"]
+            assert graph["6"]["inputs"]["images.image_2"] == ["13", 0]
+            return httpx.Response(200, json={"prompt_id": prompt_id})
+        if request.url.path == "/view":
+            return httpx.Response(200, content=payload)
+        assert request.url.path == f"/history/{prompt_id}"
+        return httpx.Response(200, json={prompt_id: {
+            "status": {"completed": True},
+            "outputs": {"10": {"images": [{"filename": "candidate.png", "type": "output"}]}},
+        }})
+
+    mock_client(monkeypatch, handler)
+    params = {"scene_reference": "miya/room.png", "allow_transparency": allow}
+    call = {"workflow": "miya_reference", "prompt": "看书", "parameters_json": params}
+    preview = asyncio.run(workshop.handle({"action": "assist_prompt", **call}))
+    assert preview["reference_assets"]["scene_reference"] == "miya/room.png" and not visits
+    queued = asyncio.run(workshop.handle({"action": "generate", **call}))
+    assert queued["status"] == "queued"
+    task = json.loads((workshop.data_dir / prompt_id / "task.json").read_text(encoding="utf-8"))
+    assert task["reference_assets"] == preview["reference_assets"]
+    assert task["reference_uploaded"] is False and task["allow_transparency"] is allow
+    result = asyncio.run(workshop.handle({"action": "get_task", "prompt_id": prompt_id, "wait_seconds": 0}))
+    if expected:
+        assert result["status"] == "needs_review" and "local_paths" not in result
+        assert result["quality_issues"][0]["reason"] == expected
+        assert Path(result["review_paths"][0]).read_bytes() == payload
+    else:
+        assert result["status"] == "success" and result["creative"]["reference_assets"] == task["reference_assets"]
+    assert visits == ["/prompt", f"/history/{prompt_id}", "/view"]
 
 
 @pytest.mark.parametrize(
@@ -359,3 +551,29 @@ def test_search_describe_and_generate_saved_workflow(workshop, monkeypatch):
     task = json.loads((workshop.data_dir / prompt_id / "task.json").read_text(encoding="utf-8"))
     assert task["workflow_path"] == "art/cat.json"
     assert len(requests) == 10
+
+
+def test_legacy_moonlight_widgets_keep_original_mask_and_sampler_settings():
+    workflow = {"nodes": [
+        {"id": 2, "type": "LoadImageMask", "widgets_values": ["moonlight.png", "red", "image"]},
+        {"id": 8, "type": "CLIPTextEncode", "widgets_values": ["soft closed-mouth smile"]},
+        {"id": 9, "type": "CLIPTextEncode", "widgets_values": ["teeth, open mouth"]},
+        {"id": 11, "type": "KSampler", "inputs": [{"name": "positive", "link": 1}, {"name": "negative", "link": 2}],
+         "widgets_values": [43780621, "fixed", 24, 5.2, "dpmpp_2m", "karras", 0.42]},
+    ], "links": [[1, 8, 0, 11, 0, "CONDITIONING"], [2, 9, 0, 11, 1, "CONDITIONING"]]}
+    schemas = {node_type: {"input": {"required": {field: [kind] for field, kind in fields.items()}}}
+               for node_type, fields in {
+                   "LoadImageMask": {"image": "STRING", "channel": "STRING"},
+                   "CLIPTextEncode": {"text": "STRING"},
+                   "KSampler": {"seed": "INT", "steps": "INT", "cfg": "FLOAT", "sampler_name": "STRING",
+                                "scheduler": "STRING", "denoise": "FLOAT", "positive": "CONDITIONING", "negative": "CONDITIONING"},
+               }.items()}
+    _normalize_legacy_widgets(workflow)
+    original = build_api_prompt(workflow, schemas)
+    assert original["2"]["inputs"] == {"image": "moonlight.png", "channel": "red"}
+    assert original["11"]["inputs"] == {"seed": 43780621, "steps": 24, "cfg": 5.2, "sampler_name": "dpmpp_2m",
+                                        "scheduler": "karras", "denoise": 0.42, "positive": ["8", 0], "negative": ["9", 0]}
+    adjusted = build_api_prompt(workflow, schemas, "a small smile", {"11.seed": 42})
+    assert adjusted["8"]["inputs"]["text"] == "a small smile"
+    assert adjusted["9"]["inputs"]["text"] == "teeth, open mouth"
+    assert adjusted["11"]["inputs"]["seed"] == 42

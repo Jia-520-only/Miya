@@ -282,4 +282,9 @@ data/camera_identities/
 
 # Local ComfyUI jobs and generated media
 data/artwork/comfyui/
+data/artwork/miya_creations/
+
+# Private, device-local wardrobe and place references (including SQLite sidecars)
+/data/miya/creative_library.sqlite3*
+/data/miya/references/
 

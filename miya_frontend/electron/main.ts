@@ -50,6 +50,7 @@ import {
   toggleArtboardWindow,
   closeArtboardWindow,
 } from './modules/artboard-window'
+import { registerAppearanceWindow } from './modules/appearance-window'
 
 // ES module __dirname polyfill
 const __filename = fileURLToPath(import.meta.url)
@@ -80,6 +81,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'miya-char', privileges: { secure: true, supportFetchAPI: true, corsEnabled: true, standard: true, stream: true } },
   { scheme: 'miya-bg', privileges: { secure: true, supportFetchAPI: true, corsEnabled: true, standard: true, stream: true } },
   { scheme: 'miya-app', privileges: { secure: true, supportFetchAPI: true, corsEnabled: true, standard: true, stream: true } },
+  { scheme: 'miya-appearance', privileges: { secure: true, standard: true, stream: true } },
 ])
 
 app.on('second-instance', () => {
@@ -282,6 +284,7 @@ app.whenReady().then(async () => {
   let preMaximizeBounds: Electron.Rectangle | null = null
 
   // Create system tray
+  registerAppearanceWindow(isTrustedMiyaAppUrl)
   createTray()
 
   // Register global hotkeys
@@ -412,6 +415,14 @@ app.whenReady().then(async () => {
     menu.popup()
   })
 
+  // The consent picker enumerates window labels without reading thumbnails.
+  ipcMain.handle('capture:listWindows', async () => {
+    if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted')
+      return { permission: systemPreferences.getMediaAccessStatus('screen') }
+    const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } })
+    return sources.filter(source => source.id.startsWith('window:')).map(({ id, name }) => ({ id, name }))
+  })
+
   // 窗口截屏功能
   ipcMain.handle('capture:getSources', async () => {
     // macOS 需要屏幕录制权限
@@ -442,12 +453,13 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('capture:captureWindow', async (_event, sourceId: string) => {
+    if (typeof sourceId !== 'string' || !/^(window|screen):/.test(sourceId)) return null
     const sources = await desktopCapturer.getSources({
-      types: ['window', 'screen'],
+      types: [sourceId.startsWith('window:') ? 'window' : 'screen'],
       thumbnailSize: { width: 1920, height: 1080 },
     })
     const target = sources.find(s => s.id === sourceId)
-    if (!target)
+    if (!target || target.thumbnail.isEmpty())
       return null
     return target.thumbnail.toDataURL()
   })
@@ -646,6 +658,9 @@ app.whenReady().then(async () => {
     }
   })
 
+  win.on('hide', () => {
+    if (!win.webContents.isDestroyed()) win.webContents.send('window:hidden')
+  })
   win.on('maximize', () => win.webContents.send('window:maximized', true))
   win.on('unmaximize', () => {
     win.webContents.send('window:maximized', false)

@@ -11,13 +11,14 @@ import mimetypes
 import re
 from pathlib import Path
 from urllib.parse import quote, unquote
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict
 
 logger = logging.getLogger(__name__)
 
 try:
-    from fastapi import APIRouter, HTTPException, Request
+    from fastapi import APIRouter, Depends, HTTPException, Request
+    from fastapi.responses import JSONResponse
     from starlette.responses import StreamingResponse, FileResponse
 
     FASTAPI_AVAILABLE = True
@@ -43,7 +44,74 @@ class MiyaAPI:
 
     def _setup_routes(self):
         """设置所有路由"""
+        from core.miya_appearance_intent import EXPRESSIONS, appearance_turn, new_appearance_turn
+        from core.miya_picture_intent import picture_turn
         from core.observatory import get_observatory
+        from core.screen_companion_intent import CompanionInvitationTurn, companion_invitation_turn
+        from core.web_api.appearance_evidence import create_router as appearance_evidence_router
+        from core.miya_external_appearance import external_appearance
+        from core.web_api.chat_appearance import ChatAppearance, require_electron_main
+        from core.web_api.conversation_recollections import router as recollections_router
+        from core.web_api.screen_companion import (
+            companion_chat_turn,
+            create_screen_companion_router,
+            desktop_companion_chat_share,
+        )
+
+        from core.web_api.desktop_access import is_local_desktop, require_local_desktop, resolve_chat_user
+        from core.web_api.desktop_reply import DesktopReplies, valid_desktop_session
+        from core.web_api.miya_creative import MiyaCreative, window_png_response
+
+        desktop_replies = DesktopReplies()
+        chat_appearance = ChatAppearance()
+        creative = MiyaCreative(desktop_replies)
+        external_appearance.creative = creative
+
+        self.router.include_router(create_screen_companion_router(self.decision_hub, desktop_replies=desktop_replies))
+        self.router.include_router(recollections_router)
+        self.router.include_router(appearance_evidence_router(chat_appearance))
+        self.router.include_router(chat_appearance.router())
+        self.router.include_router(creative.router())
+
+        @self.router.post("/api/desktop/appearance/external/poll",
+                          dependencies=[Depends(require_local_desktop), Depends(require_electron_main)])
+        async def external_appearance_poll(request: Request):
+            import re
+
+            try:
+                body = await request.json()
+            except ValueError:
+                body = None
+            lease = body.get("lease") if isinstance(body, dict) else None
+            keys = body.get("expressions") if isinstance(body, dict) else None
+            managed = isinstance(body, dict) and body.get("managed") is True
+            if (not isinstance(lease, str) or not re.fullmatch(r"[0-9a-f-]{36}", lease)
+                    or not isinstance(keys, list) or not (managed or keys) or len(keys) > len(EXPRESSIONS)
+                    or not all(isinstance(key, str) and key in EXPRESSIONS for key in keys)):
+                return JSONResponse({"error": "无效的形象小窗续期请求。"}, status_code=422)
+            creative_key = body.get("creative_lease")
+            if not isinstance(creative_key, str) or not re.fullmatch(r"[0-9a-f-]{36}", creative_key):
+                creative_key = None
+            return JSONResponse({"next": external_appearance.poll(
+                lease, keys, managed=managed, visible=body.get("visible", True) is True,
+                allow_external=body.get("allow_external", True) is True, creative_key=creative_key,
+            )}, headers={"Cache-Control": "no-store"})
+
+        @self.router.get("/api/desktop/appearance/external/status",
+                         dependencies=[Depends(require_local_desktop), Depends(require_electron_main)])
+        async def external_appearance_status():
+            return JSONResponse(external_appearance.status(), headers={"Cache-Control": "no-store"})
+
+        @self.router.post("/api/desktop/appearance/external/pictures/{key}",
+                          dependencies=[Depends(require_local_desktop), Depends(require_electron_main)])
+        async def external_appearance_picture(key: str, request: Request):
+            from fastapi import HTTPException
+            from starlette.concurrency import run_in_threadpool
+
+            image = external_appearance.take_picture(key, request.headers.get("x-miya-creative-lease", ""))
+            if image is None:
+                raise HTTPException(404, "这张画暂时无法打开。")
+            return await run_in_threadpool(window_png_response, image)
 
         observatory = get_observatory(self.decision_hub)
 
@@ -1294,17 +1362,16 @@ class MiyaAPI:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        def _scan_persisted_sessions() -> list:
+        def _scan_persisted_sessions(*, local: bool) -> list:
             """扫描 data/conversations/session_*.json 生成真实会话列表（按最近活跃倒序）"""
-            import glob
             import os
             from pathlib import Path
 
             meta = _load_session_meta()
-            sessions = []
+            sessions = {}
             conv_dir = Path("data/conversations")
             if not conv_dir.exists():
-                return sessions
+                return []
             for fp in conv_dir.glob("session_*.json"):
                 session_id = fp.stem.replace("session_", "", 1)
                 try:
@@ -1317,25 +1384,32 @@ class MiyaAPI:
                 last = msgs[-1] if msgs else {}
                 updated = last.get("timestamp") or datetime.fromtimestamp(os.path.getmtime(fp)).isoformat()
                 inner_sid = str(msgs[0].get("session_id", "")) if msgs else ""
-                m = meta.get(session_id, {})
-                sessions.append(
-                    {
-                        "session_id": session_id,
-                        "display_name": m.get("display_name") or (f"会话 {session_id[:8]}"),
-                        "created_at": created or updated,
-                        "updated_at": updated,
-                        "message_count": len(msgs),
-                        "platform_id": "group" if inner_sid.startswith("group_") else "webchat",
-                        "pinned": bool(m.get("pinned", False)),
-                    }
+                desktop = any(
+                    (msg.get("metadata") or {}).get("source") == "desktop_turn"
+                    for msg in msgs if isinstance(msg, dict)
                 )
-            sessions.sort(key=lambda s: str(s.get("updated_at", "")), reverse=True)
-            return sessions
+                if desktop:
+                    if not local or not valid_desktop_session(inner_sid):
+                        continue
+                    session_id = inner_sid
+                if session_id in sessions and not desktop:
+                    continue  # an old empty placeholder must not shadow real history
+                m = meta.get(session_id, {})
+                sessions[session_id] = {
+                    "session_id": session_id,
+                    "display_name": m.get("display_name") or (f"会话 {session_id[:8]}"),
+                    "created_at": created or updated,
+                    "updated_at": updated,
+                    "message_count": len(msgs),
+                    "platform_id": "group" if inner_sid.startswith("group_") else "webchat",
+                    "pinned": bool(m.get("pinned", False)),
+                }
+            return sorted(sessions.values(), key=lambda s: str(s.get("updated_at", "")), reverse=True)
 
         @self.router.get("/api/chat/sessions")
-        async def get_chat_sessions():
+        async def get_chat_sessions(req: Request):
             """会话列表 — 真实扫描 data/conversations/"""
-            return {"success": True, "data": _scan_persisted_sessions()}
+            return {"success": True, "data": _scan_persisted_sessions(local=is_local_desktop(req))}
 
         @self.router.get("/api/chat/new_session")
         async def new_session():
@@ -1354,7 +1428,7 @@ class MiyaAPI:
             }
 
         @self.router.get("/api/chat/delete_session")
-        async def delete_session(session_id: str):
+        async def delete_session(session_id: str, req: Request):
             """删除会话 — 清理历史文件 / 内存上下文 / 元数据"""
             from pathlib import Path
 
@@ -1364,6 +1438,14 @@ class MiyaAPI:
             if target.exists():
                 target.unlink()
                 removed = True
+            if is_local_desktop(req) and valid_desktop_session(session_id):
+                desktop_replies.discard_session(session_id)
+                creative.discard_session(session_id)
+                chat_appearance.discard_session(session_id)
+                history_cache = getattr(getattr(self.decision_hub, "memory_net", None), "conversation_history", None)
+                if history_cache:
+                    await history_cache.delete_session(session_id)
+                    removed = True
             # 内存中的对话上下文一并关闭
             try:
                 from core.conversation_manager import get_conversation_manager
@@ -1397,51 +1479,45 @@ class MiyaAPI:
             return {"success": True, "message": "会话名称已更新"}
 
         @self.router.get("/api/chat/get_session")
-        async def get_session(session_id: str):
-            """获取会话历史"""
+        async def get_session(session_id: str, req: Request):
+            """Get legacy history plus the desktop's acknowledged projection."""
+            history = []
             try:
                 from core.conversation_manager import get_conversation_manager
 
                 conv_mgr = get_conversation_manager()
                 history = await conv_mgr.get_history(session_id)
-                return {
-                    "success": True,
-                    "data": {
-                        "session_id": session_id,
-                        "history": history,
-                        "threads": [],
-                    },
-                }
             except Exception as e:
                 logger.warning(f"[get_session] 使用原始 SQLite 回退: {e}")
                 try:
-                    import sqlite3
+                    from contextlib import closing
                     from pathlib import Path
+                    import sqlite3
 
                     db_path = Path("data/miya.db")
                     if db_path.exists():
-                        conn = sqlite3.connect(str(db_path))
-                        rows = conn.execute(
-                            "SELECT role, content, timestamp FROM conversation_messages WHERE session_id = ? ORDER BY id ASC",
-                            (session_id,),
-                        ).fetchall()
-                        conn.close()
+                        with closing(sqlite3.connect(str(db_path))) as conn:
+                            rows = conn.execute(
+                                "SELECT role, content, timestamp FROM conversation_messages WHERE session_id = ? ORDER BY id ASC",
+                                (session_id,),
+                            ).fetchall()
                         history = [{"role": r[0], "content": r[1], "timestamp": r[2]} for r in rows]
-                        return {
-                            "success": True,
-                            "data": {
-                                "session_id": session_id,
-                                "history": history,
-                                "threads": [],
-                            },
-                        }
                 except Exception as e2:
                     logger.warning(f"[get_session] SQLite 回退也失败: {e2}")
 
-                return {
-                    "success": True,
-                    "data": {"session_id": session_id, "history": [], "threads": []},
-                }
+            if is_local_desktop(req) and valid_desktop_session(session_id):
+                history_cache = getattr(getattr(self.decision_hub, "memory_net", None), "conversation_history", None)
+                if history_cache:
+                    for msg in await history_cache.get_history(session_id, limit=200):
+                        meta = msg.metadata or {}
+                        if meta.get("source") == "desktop_turn":
+                            history.append({
+                                "role": msg.role, "content": msg.content, "timestamp": msg.timestamp,
+                                "platform": "desktop", "message_id": meta.get("source_message_id"),
+                                "reply_to_message_id": meta.get("reply_to_message_id"),
+                            })
+            history.sort(key=lambda row: str(row.get("timestamp") or ""))
+            return {"success": True, "data": {"session_id": session_id, "history": history[-200:], "threads": []}}
 
         @self.router.post("/api/chat/update_session_display_name")
         async def update_session_name(request_data: dict):
@@ -1500,6 +1576,52 @@ class MiyaAPI:
 
             return FileResponse(str(file_path), filename=filename)
 
+        def queue_local_tts(response: str) -> None:
+            # Text display and voice playback are separate effects. Do not
+            # start audio for a desktop draft which has not been rendered.
+            if not response:
+                return
+            try:
+                from pathlib import Path
+
+                config_path = Path(__file__).resolve().parents[2] / "config" / "tts_config.json"
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                if not isinstance(config, dict) or not config.get("local_playback_enabled"):
+                    return
+
+                async def play():
+                    try:
+                        from core.audio_player import play_audio_isolated
+                        from core.tts.engine_router import synthesize
+
+                        audio = await synthesize(response)
+                        if audio:
+                            play_audio_isolated(audio)
+                    except Exception as exc:
+                        logger.warning("[TTS] 播放失败: %s", exc)
+
+                asyncio.create_task(play(), name="desktop-local-tts")
+            except (OSError, ValueError) as exc:
+                logger.debug("[TTS] 配置不可用: %s", exc)
+
+        @self.router.post("/api/chat/displayed")
+        async def confirm_desktop_display(req: Request, request_data: dict):
+            await require_local_desktop(req)
+            session_id = request_data.get("session_id")
+            reply_id = request_data.get("reply_id")
+            if not valid_desktop_session(session_id) or not isinstance(reply_id, str) or len(reply_id) != 32:
+                raise HTTPException(status_code=400, detail="桌面回执参数无效。")
+            commit = getattr(self.decision_hub, "commit_displayed_desktop_reply", None)
+            if not commit:
+                raise HTTPException(status_code=503, detail="对话记忆尚未就绪。")
+
+            async def record_displayed(perception):
+                await commit(perception)
+                queue_local_tts(perception["response"])
+
+            expression = await desktop_replies.displayed(session_id, reply_id, record_displayed)
+            return {"success": True, **({"appearance_expression": expression} if expression else {})}
+
         @self.router.post("/api/chat/send")
         async def send_message(request_data: dict, req: Request):
             """发送消息 - 复用QQ端灵魂处理逻辑
@@ -1515,11 +1637,22 @@ class MiyaAPI:
                 user_id = request_data.get("user_id") or session_id
                 platform = request_data.get("platform", "desktop")
 
-                image_data = request_data.get("image_data")
-                print(
-                    f"[DEBUG chat/send] user_id={user_id}, platform={platform}, message={message[:30]}, has_image={bool(image_data)}"
-                )
+                desktop_local = platform == "desktop" and is_local_desktop(req)
+                await_display = request_data.get("await_display_receipt") is True
+                if await_display and not desktop_local:
+                    raise HTTPException(status_code=403, detail="显示回执仅供本机桌面端使用。")
+                if desktop_local and not valid_desktop_session(session_id):
+                    raise HTTPException(status_code=400, detail="桌面会话 ID 无效。")
+                if await_display:
+                    from uuid import UUID, uuid4
 
+                    client_input_id = request_data.get("input_id")
+                    try:
+                        input_id = UUID(client_input_id).hex if isinstance(client_input_id, str) else uuid4().hex
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail="桌面消息 ID 无效。") from exc
+
+                image_data = request_data.get("image_data")
                 # 吟美虚拟主播命令拦截
                 if message in ("/主播 on", "/主播 off"):
                     try:
@@ -1549,27 +1682,10 @@ class MiyaAPI:
                 from mlink.message import Message
 
                 usg_id = request_data.get("usg_id")
-                lookup_id = usg_id or user_id
+                lookup_id = resolve_chat_user(usg_id or user_id)
 
-                # 从 permissions.json 链接到主用户身份（统一跨平台记忆）
-                try:
-                    import json
-                    from pathlib import Path
-
-                    perms_file = Path("config/permissions.json")
-                    if perms_file.exists():
-                        perms_data = json.loads(perms_file.read_text(encoding="utf-8"))
-                        for u in perms_data.get("users", []):
-                            uid_match = u.get("usg_id") or u.get("user_id")
-                            if uid_match and str(uid_match) == str(lookup_id or ""):
-                                linked_to = u.get("linked_to")
-                                if linked_to:
-                                    lookup_id = linked_to
-                                    logger.info(f"[chat/send] 用户身份已链接: {user_id} → {linked_to}")
-                                break
-                except Exception:
-                    pass
-
+                if await_display and not lookup_id:
+                    lookup_id = "desktop_user"
                 perception = {
                     "platform": platform,
                     "content": message,
@@ -1578,6 +1694,16 @@ class MiyaAPI:
                     "sender_name": f"{platform}用户-{lookup_id[:8]}" if lookup_id else f"{platform}用户",
                     "message_type": "private",
                 }
+
+                if desktop_local:
+                    perception["session_id"] = session_id
+                if await_display:
+                    perception["message_id"] = input_id
+                    perception["_desktop_receipt_required"] = True
+
+                share_id = desktop_companion_chat_share(req, platform, request_data)
+                if share_id is not None:
+                    perception["_screen_companion_share"] = share_id
 
                 # 处理悬浮球截图：base64 → 视觉模型分析 → 注入上下文
                 if image_data:
@@ -1631,75 +1757,61 @@ class MiyaAPI:
 
                 set_current_platform_adapter(AppPlatformBridge(platform))
 
-                response = await self.decision_hub.process_perception_cross_platform(message_obj)
+                invitation_turn = None
+                if (
+                    await_display and share_id == "" and request_data.get("screen_companion_session_id", False) is None
+                    and request_data.get("can_choose_companion_window") is True and not image_data
+                    and isinstance(message, str) and message.strip()
+                ):
+                    invitation_turn = CompanionInvitationTurn(session_id, input_id)
+                creative_turn = None
+                if (desktop_local and await_display and not share_id and not image_data
+                        and (request_data.get("can_offer_miya_picture") is True
+                             or request_data.get("can_draw_miya_picture") is True)
+                        and isinstance(message, str) and message.strip()):
+                    creative_turn = creative.turn(
+                        session_id, str(lookup_id), input_id,
+                        autonomous=request_data.get("can_draw_miya_picture") is True,
+                        manual=request_data.get("can_offer_miya_picture") is True,
+                    )
+                follow_turn = None
+                appearance_capture = None
+                if (desktop_local and await_display and not share_id and not image_data
+                        and isinstance(message, str) and message.strip()):
+                    appearance_capture = external_appearance.prepare_desktop(session_id, str(lookup_id), input_id)
+                    follow_turn = appearance_capture.turn if appearance_capture else new_appearance_turn(
+                        session_id, str(lookup_id), input_id, request_data.get("appearance_expressions"),
+                    )
+                managed_picture = appearance_capture.picture if appearance_capture else None
+                if appearance_capture and appearance_capture.lease.creative_key:
+                    creative_turn = None  # A managed reply uses its own receipt path, even during cooldown.
+                with (companion_chat_turn(share_id), companion_invitation_turn(invitation_turn),
+                      picture_turn(managed_picture or creative_turn), appearance_turn(follow_turn)):
+                    response = await self.decision_hub.process_perception_cross_platform(message_obj)
+
+                if await_display and (not isinstance(response, str) or not response.strip()):
+                    return {"success": False, "error": "这次没有可显示的回复。", "input_id": input_id}
 
                 if not response:
                     logger.warning(f"[chat/send] AI 返回空响应: session={session_id}, msg={message[:50]}")
                     response = "嗯……我想好了但还没来得及说出口。再说一次试试？"
 
-                # 持久化消息到对话历史 (raw SQLite, 绕过 conversation_manager 的 import 链 bug)
-                try:
-                    import sqlite3
-                    from datetime import datetime
-
-                    db_path = os.path.join(
-                        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "data",
-                        "miya.db",
-                    )
-                    conn = sqlite3.connect(db_path)
-                    ts = datetime.now().isoformat()
-                    conn.execute(
-                        "INSERT INTO conversation_messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
-                        (session_id, "user", message, ts),
-                    )
-                    conn.execute(
-                        "INSERT INTO conversation_messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
-                        (session_id, "assistant", str(response), ts),
-                    )
-                    conn.commit()
-                    conn.close()
-                except Exception as e:
-                    logger.warning(f"[chat/send] 保存对话历史失败: {e}")
-
-                # TTS 本地播放 (fire-and-forget, 桌面/Web 端)
-                if response:
+                if not await_display:
+                    # 持久化消息到对话历史 (raw SQLite, 绕过 conversation_manager 的 import 链 bug)
                     try:
-                        import json as _json
-                        import os
+                        import sqlite3
+                        from contextlib import closing
 
-                        config_path = os.path.join(
-                            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                            "config",
-                            "tts_config.json",
-                        )
-                        with open(config_path, "r", encoding="utf-8") as _f:
-                            _cfg = _json.load(_f)
-                        if _cfg.get("local_playback_enabled"):
-
-                            async def _tts_play():
-                                try:
-                                    logger.info(f"[TTS] 桌面端合成中 ({len(response)} chars)")
-                                    from core.tts.engine_router import synthesize
-
-                                    audio = await synthesize(response)
-                                    if not audio:
-                                        logger.warning("[TTS] 合成返回空")
-                                        return
-                                    import concurrent.futures
-
-                                    from core.audio_player import play_audio_isolated
-
-                                    play_audio_isolated(audio)
-                                    logger.info("[TTS] 桌面端播放中")
-                                except ImportError:
-                                    logger.warning("[TTS] 缺少依赖")
-                                except Exception as ex:
-                                    logger.warning(f"[TTS] 失败: {ex}")
-
-                            asyncio.ensure_future(_tts_play())
-                    except Exception as ex:
-                        logger.warning(f"[TTS] 配置检查失败: {ex}")
+                        db_path = Path(__file__).resolve().parents[1] / "data" / "miya.db"
+                        with closing(sqlite3.connect(db_path)) as conn, conn:
+                            ts = datetime.now().isoformat()
+                            conn.executemany(
+                                "INSERT INTO conversation_messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                                [(session_id, "user", message, ts), (session_id, "assistant", str(response), ts)],
+                            )
+                    except Exception as e:
+                        logger.warning(f"[chat/send] 保存对话历史失败: {e}")
+                    queue_local_tts(response)
 
                 emotion_state = None
                 if self.decision_hub and hasattr(self.decision_hub, "emotion") and self.decision_hub.emotion:
@@ -1754,18 +1866,39 @@ class MiyaAPI:
                 except Exception:
                     pass
 
+                delivery = {}
+                if await_display:
+                    has_invitation = bool(invitation_turn and invitation_turn.proposed)
+                    reply_id = await desktop_replies.handoff(
+                        perception, response, companion_invitation=has_invitation,
+                        appearance_expression=follow_turn.chosen if follow_turn and not appearance_capture else None,
+                        on_displayed=(lambda: external_appearance.accepted(appearance_capture)) if appearance_capture else None,
+                    )
+                    delivery = {"session_id": session_id, "input_id": input_id, "reply_id": reply_id}
+                    if has_invitation:
+                        delivery["screen_companion_invitation"] = desktop_replies.companion_invitation(reply_id)
+                    offer = creative.offer(creative_turn, reply_id)
+                    if offer is not None:
+                        delivery["picture_offer"] = offer
+
                 return {
                     "success": True,
                     "response": response,
-                    "timestamp": datetime.utcnow().isoformat(),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
                     "emotion": emotion_result,
                     "personality": personality_result,
                     "files": files,
-                    "soul": getattr(self.decision_hub, "_last_soul_output", None),
-                    "tools_used": getattr(self.decision_hub, "_last_tools_used", []),
-                    "memory_retrieved": getattr(self.decision_hub, "_last_memory_retrieved", False),
+                    "soul": perception.get("_turn_soul_output"),
+                    "tools_used": [] if await_display else getattr(self.decision_hub, "_last_tools_used", []),
+                    "memory_retrieved": False if await_display else getattr(self.decision_hub, "_last_memory_retrieved", False),
+                    **delivery,
                 }
 
+            except HTTPException as exc:
+                if request_data.get("await_display_receipt") is True:
+                    raise
+                # Legacy adapters still expect the existing error envelope.
+                return {"success": False, "response": f"处理失败: {exc}", "error": str(exc)}
             except Exception as e:
                 logger.error(f"[MiyaAPI] 聊天处理失败: {e}", exc_info=True)
                 return {

@@ -9,16 +9,38 @@ import InputText from '@/components/ui/MiyaInputText.vue'
 import Slider from '@/components/ui/MiyaSlider.vue'
 import ToggleSwitch from '@/components/ui/MiyaToggleSwitch.vue'
 import { audioSettings, bgmState, fetchMusicLibrary, playBgm, setBgmPlaylist } from '@/composables/useAudio'
+import AppearanceLayoutControls from '@/components/AppearanceLayoutControls.vue'
+import { useAppearanceWindow } from '@/composables/useAppearanceWindow'
 import { COLOR_GROUPS, colorStorageKey, componentColors } from '@/composables/useComponentColors'
 import { useHomeBriefing } from '@/composables/useHomeBriefing'
 import { CONFIG } from '@/utils/config'
 import { apiUrl } from '@/utils/api-url'
 import { isLegacyBackground } from '@/utils/backgroundAssets'
 import type { Live2dPackageInfo } from '@/electron'
+import { appearanceExpressions, type AppearanceExpression } from '@/types/appearance-window'
 
 const router = useRouter()
-type TabKey = 'appearance' | 'model' | 'soul' | 'memory' | 'system' | 'audio' | 'color' | 'live2d' | 'panel'
+type TabKey = 'appearance' | 'model' | 'soul' | 'memory' | 'system' | 'audio' | 'color' | 'live2d' | 'showcase' | 'panel'
 const activeTab = ref<TabKey>('appearance')
+const { api: showcaseAPI, state: showcase, busy: showcaseBusy, error: showcaseError, run: runShowcase } = useAppearanceWindow()
+const showcaseBase = computed(() => showcase.value?.media.find(item => item.id === showcase.value?.selectedId))
+const showcaseVariantImages = computed(() => showcase.value?.media.filter(item => item.kind === 'image' && item.id !== showcase.value?.selectedId) ?? [])
+function assignShowcaseVariant(key: AppearanceExpression, event: Event) {
+  const id = (event.target as HTMLSelectElement).value || null
+  const base = showcaseBase.value
+  if (base && showcaseAPI)
+    void runShowcase(() => showcaseAPI.setVariant(base.id, key, id))
+}
+const showcaseFrameLabel = computed(() => {
+  if (!showcase.value?.visible) return '小窗未打开'
+  switch (showcase.value.frameStatus) {
+    case 'presented': return '已在本机形象窗呈现'
+    case 'load_failed': return '素材加载失败'
+    case 'waiting': return '等待形象窗确认呈现'
+    case 'unknown': return '无法确认当前呈现状态'
+    default: return showcase.value.activeId ? '尚未收到呈现状态' : '未选择展示素材'
+  }
+})
 const backendOnline = ref(false)
 const musicLibrary = ref<Array<{ id: string, title: string, source: string, url: string, kind?: string, playable?: boolean }>>([])
 const playableMusicLibrary = computed(() => musicLibrary.value.filter(track => track.playable !== false && track.kind !== 'material'))
@@ -668,6 +690,7 @@ const tabs: { key: TabKey, label: string, icon: string }[] = [
   { key: 'audio', label: '声音', icon: '♪' },
   { key: 'color', label: '调色', icon: '⬡' },
   { key: 'live2d', label: 'Live2D', icon: '◉' },
+  { key: 'showcase', label: '形象展示', icon: '▣' },
   { key: 'system', label: '系统', icon: '◎' },
 ]
 
@@ -1884,6 +1907,94 @@ function getRouteModel(key: string): string {
           </div>
         </div>
       </div>
+      <div v-if="activeTab === 'showcase'" class="config-page">
+        <h2>弥娅 · 形象展示</h2>
+        <p v-if="!showcaseAPI" class="hint">请在弥娅桌面版中使用形象展示小窗。</p>
+        <template v-else-if="showcase">
+          <div class="config-section">
+            <h3>展示小窗</h3>
+            <div class="showcase-actions" role="group" aria-label="展示模式">
+              <button
+                type="button" class="action-btn" :aria-pressed="showcase.mode === 'transparent'" :disabled="showcaseBusy"
+                @click="runShowcase(() => showcaseAPI!.setMode('transparent'))"
+              >桌面透明</button>
+              <button
+                type="button" class="action-btn" :aria-pressed="showcase.mode === 'framed'" :disabled="showcaseBusy"
+                @click="runShowcase(() => showcaseAPI!.setMode('framed'))"
+              >完整画面</button>
+            </div>
+            <p class="hint">{{ showcase.mode === 'transparent' ? '使用带透明通道的 PNG、WebP 或带 Alpha 的 WebM，可以让弥娅直接出现在桌面上。' : '使用有底色的无边框窗口，按原比例展示整张图片或整段视频。' }}</p>
+            <div class="toggle-row">
+              <span>窗口置顶</span>
+              <ToggleSwitch aria-label="窗口置顶" :model-value="showcase.alwaysOnTop" :disabled="showcaseBusy" @update:model-value="value => runShowcase(() => showcaseAPI!.setAlwaysOnTop(value))" />
+            </div>
+            <div class="config-item">
+              <div class="config-item-info">
+                <span>把小窗交给弥娅</span>
+                <small>弥娅可以随私聊自行画画、展示新画和管理小窗。你随时可以收回。</small>
+              </div>
+              <ToggleSwitch aria-label="把小窗交给弥娅" :model-value="showcase.managedByMiya" :disabled="showcaseBusy" @update:model-value="value => runShowcase(() => showcaseAPI!.setManagedByMiya(value))" />
+            </div>
+            <div class="config-item">
+              <div class="config-item-info">
+                <span>跟随我的外端私聊</span>
+                <small>在 QQ、飞书、企业微信或微信 iLink 的主人私聊中，也能联动本机小窗。</small>
+              </div>
+              <ToggleSwitch aria-label="跟随我的外端私聊" :model-value="showcase.followExternal" :disabled="showcaseBusy" @update:model-value="value => runShowcase(() => showcaseAPI!.setFollowExternal(value))" />
+            </div>
+            <button type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(() => showcaseAPI!.setVisible(!showcase!.visible))">
+              {{ showcase.visible ? '隐藏小窗' : '打开小窗' }}
+            </button>
+            <p class="hint" role="status">{{ showcaseFrameLabel }}</p>
+          </div>
+          <div class="config-section">
+            <AppearanceLayoutControls
+              :state="showcase" :busy="showcaseBusy"
+              @style="patch => runShowcase(() => showcaseAPI!.setStyle(patch))"
+              @size="patch => runShowcase(() => showcaseAPI!.setSize(patch))"
+              @center="runShowcase(showcaseAPI.centerWindow)" @reset="runShowcase(showcaseAPI.resetLayout)"
+            />
+            <p class="hint">把鼠标移到小窗顶部，拖住「形象窗」即可移动。大小和位置会保留。</p>
+          </div>
+          <div v-if="showcaseBase?.kind === 'image'" class="config-section">
+            <h3>表情组 · {{ showcaseBase.name }}</h3>
+            <p class="hint">先导入同构图的表情图，再在这里配对。建议同画幅、同镜头，让眼睛和肩线对齐；目前不会自动裁切或改图。缺少或打不开表情图时使用主立绘。</p>
+            <div class="showcase-actions">
+              <label v-for="item in appearanceExpressions" :key="item.key">
+                {{ item.label }}
+                <select :value="showcase.variants[item.key] ?? ''" :disabled="showcaseBusy" @change="assignShowcaseVariant(item.key, $event)">
+                  <option value="">使用主立绘</option>
+                  <option v-for="image in showcaseVariantImages" :key="image.id" :value="image.id">{{ image.name }}</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint">在形象小窗的「设置」里试切表情，不会覆盖「仅这次展示」的内容。</p>
+          </div>
+          <div class="config-section">
+            <h3>展示素材</h3>
+            <p class="hint">仅这次展示不会改动常驻形象；关闭小窗后，下次打开仍显示常驻形象。视频默认静音循环。</p>
+            <p v-if="showcase.temporary" class="hint" role="status">本次展示：{{ showcase.temporary.name }}</p>
+            <div class="showcase-actions">
+              <button type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(showcaseAPI.addMedia)">导入素材…</button>
+              <button type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(showcaseAPI.showTemporary)">仅这次展示…</button>
+              <button v-if="showcase.temporary" type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(showcaseAPI.clearTemporary)">返回常驻形象</button>
+            </div>
+            <div v-if="showcase.media.length" class="live2d-package-list">
+              <div v-for="item in showcase.media" :key="item.id" class="live2d-package-item">
+                <div class="live2d-package-info">
+                  <strong>{{ item.name }}</strong>
+                  <small>{{ item.kind === 'video' ? '视频' : '图片' }}</small>
+                </div>
+                <span v-if="item.id === showcase.selectedId" class="live2d-active-badge">常驻形象</span>
+                <button v-else type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(() => showcaseAPI!.selectMedia(item.id))">设为常驻</button>
+                <button type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(() => showcaseAPI!.showTemporary(item.id))">仅这次展示</button>
+                <button type="button" class="action-btn" :disabled="showcaseBusy" @click="runShowcase(() => showcaseAPI!.removeMedia(item.id))">移除</button>
+              </div>
+            </div>
+          </div>
+        </template>
+        <p v-if="showcaseError" role="alert" class="hint">{{ showcaseError }}</p>
+      </div>
     </main>
   </div>
 </template>
@@ -2154,6 +2265,8 @@ function getRouteModel(key: string): string {
 .live2d-package-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }
 .live2d-package-info small { overflow: hidden; color: var(--miya-text-dim); font-size: 0.65rem; text-overflow: ellipsis; white-space: nowrap; }
 .live2d-active-badge { color: var(--miya-accent); font-size: 0.68rem; }
+.showcase-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.6rem; }
+.showcase-actions [aria-pressed="true"] { color: var(--miya-accent-soft); border-color: var(--miya-accent); background: rgba(113, 157, 230, 0.16); }
 
 /* 文件列表 */
 .file-list { display: flex; flex-direction: column; gap: 2px; }

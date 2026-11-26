@@ -113,6 +113,36 @@ class LifeEventJournal:
             ).fetchall()
         return [MiyaEvent.from_dict(json.loads(row[0])) for row in reversed(rows)]
 
+    def latest_desktop_image(self, *, user_id: str, session_id: str) -> tuple[dict | None, dict | None]:
+        """Latest request and latest attempt in the exact original private desktop chat."""
+        if not user_id or not session_id:
+            return None, None
+        sql = """SELECT data FROM life_events WHERE platform = 'desktop' AND group_id = ''
+                 AND user_id = ? AND session_id = ? AND event_type = ?"""
+        params = (str(user_id), session_id, LifeEventType.ACTION_RESULT)
+        order = " ORDER BY sequence DESC LIMIT 1"
+        with self._connect() as conn:
+            row = conn.execute(sql + " AND json_extract(data, '$.payload.action') = 'art.generate'" + order,
+                               params).fetchone()
+            if row is None:
+                return None, None
+            generation = json.loads(row[0])
+            if generation["payload"]["result"].get("status") != "generated":
+                return generation, None
+            # Pick the latest authorized attempt first. A delayed close from an
+            # older presentation must not overwrite the current attempt's badge.
+            row = conn.execute(sql + " AND json_extract(data, '$.correlation_id') = ?"
+                               " AND json_extract(data, '$.payload.action') = 'appearance.authorize'" + order,
+                               (*params, generation["correlation_id"])).fetchone()
+            if row is None:
+                return generation, None
+            authorized = json.loads(row[0])
+            row = conn.execute(sql + " AND json_extract(data, '$.correlation_id') = ?"
+                               " AND json_extract(data, '$.payload.delivery_id') = ?"
+                               " AND json_extract(data, '$.payload.action') IN ('appearance.present', 'appearance.end')" + order,
+                               (*params, generation["correlation_id"], authorized["payload"]["delivery_id"])).fetchone()
+            return generation, json.loads(row[0]) if row else authorized
+
     def recall_actions(
         self, *, user_id: str, platform: str, group_id: str = "", session_id: str = "",
         query: str = "", limit: int = 5,
@@ -138,6 +168,14 @@ class LifeEventJournal:
         terms = set(re.findall(r"[a-zA-Z0-9_]{2,}", query.lower()))
         for phrase in re.findall(r"[\u4e00-\u9fff]+", query):
             terms.update(phrase[index:index + 2] for index in range(len(phrase) - 1))
+        # A short follow-up (e.g. "刚才那张给我看了吗？") has no task ID. In
+        # that case read the most recent generated image in this exact chat,
+        # and only its linked attempts. Never substitute an older image's success.
+        art_followup = re.search(r"(?:那张|这张|刚才.{0,5}图|图片|形象窗).{0,12}(?:给我看|展示|呈现|看过|看了)", query)
+        if platform == "desktop" and not normalize_group(group_id) and art_followup:
+            selected = self._recall_image_presentation(events, limit)
+            if selected:
+                return selected
         ranked = []
         for index, event in enumerate(events):
             payload = event["payload"]
@@ -149,3 +187,23 @@ class LifeEventJournal:
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
         selected = ranked[:max(0, min(limit, 20))]
         return [item[2] for item in sorted(selected, key=lambda item: item[1])]
+
+
+    @staticmethod
+    def _recall_image_presentation(events: list[dict], limit: int) -> list[dict]:
+        generated = next((event for event in reversed(events) if event["payload"].get("action") == "art.generate"
+                          and event["payload"].get("result", {}).get("status") in {"requested", "generated", "output_unconfirmed"}), None)
+        if generated is None or limit <= 0:
+            return []
+        linked = [event for event in events if event["correlation_id"] == generated["correlation_id"]
+                  and event["payload"].get("action") in {"appearance.authorize", "appearance.present", "appearance.end"}]
+        if not linked or limit == 1:
+            return [generated]
+        latest = linked[-1]
+        proven = next((event for event in reversed(linked)
+                       if event["payload"]["result"].get("success") is True), None)
+        # If the latest attempt failed but an earlier attempt succeeded, both
+        # facts are useful; distinguish the two attempts in the prompt.
+        if limit >= 3 and proven is not None and proven is not latest:
+            return [generated, proven, latest]
+        return [generated, latest]

@@ -1,0 +1,145 @@
+{
+  "cases": {
+    "stairs_no_pose": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "竖幅横侧向全身，从侧面画弥娅真正在走下两级楼梯，身体重心前移，头低向脚下。左手轻扶栏杆，另一只手在身侧自然伸出，两个手掌之间留开距离。两只鞋完整落在不同高度的台阶，鞋底与画面边缘留空。动作放松，避免僵硬摆拍。",
+        "parameters_json": {
+          "seed": 43780626,
+          "width": 768,
+          "height": 1024,
+          "steps": 32,
+          "cfg": 1.0,
+          "resolution": 768,
+          "style_mode": "life",
+          "origin_pattern": false,
+          "state": "在家随意下楼，注意脚下",
+          "scene": "白天室内楼梯",
+          "outfit": "浅灰蓝开衫、白色内搭、深灰直筒长裤和平底鞋，保留蓝花发饰",
+          "lighting": "柔和暖白日光"
+        }
+      },
+      "status": "success",
+      "prompt_id": "8f80dec0-70bb-4204-81ef-0a39e791ceef",
+      "workflow": "miya_reference",
+      "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。",
+      "creative": {
+        "mode": "reference_pose",
+        "mode_label": "参考图姿势创作",
+        "reference_policy": "local_reference_image",
+        "reference_uploaded": false,
+        "reference_asset": "miya_moonlight_v1_reference.png",
+        "reference_assets": {
+          "reference_image": "miya_moonlight_v1_reference.png"
+        },
+        "allow_transparency": false
+      },
+      "files": [
+        {
+          "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/8f80dec0-70bb-4204-81ef-0a39e791ceef/Miya/creative/reference_pose_00010_.png",
+          "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00010_.png&subfolder=Miya%5Ccreative&type=output"
+        }
+      ],
+      "local_paths": [
+        "D:/MiyaFactory/Miya/data/artwork/comfyui/8f80dec0-70bb-4204-81ef-0a39e791ceef/Miya/creative/reference_pose_00010_.png"
+      ]
+    },
+    "stairs_with_pose": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "竖幅横侧向全身，从侧面画弥娅真正在走下两级楼梯，身体重心前移，头低向脚下。左手轻扶栏杆，另一只手在身侧自然伸出，两个手掌之间留开距离。两只鞋完整落在不同高度的台阶，鞋底与画面边缘留空。动作放松，避免僵硬摆拍。",
+        "parameters_json": {
+          "seed": 43780626,
+          "width": 768,
+          "height": 1024,
+          "steps": 32,
+          "cfg": 1.0,
+          "resolution": 768,
+          "style_mode": "life",
+          "origin_pattern": false,
+          "state": "在家随意下楼，注意脚下",
+          "scene": "白天室内楼梯",
+          "outfit": "浅灰蓝开衫、白色内搭、深灰直筒长裤和平底鞋，保留蓝花发饰",
+          "lighting": "柔和暖白日光",
+          "pose_reference": "miya/13f179a29997463ca098831ecb206ee9.png"
+        }
+      },
+      "status": "success",
+      "prompt_id": "0b1bc7bb-8c1d-4b8e-ab35-f0bbbed20f20",
+      "workflow": "miya_reference",
+      "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。",
+      "creative": {
+        "mode": "reference_pose",
+        "mode_label": "参考图姿势创作",
+        "reference_policy": "local_reference_image",
+        "reference_uploaded": false,
+        "reference_asset": "miya_moonlight_v1_reference.png",
+        "reference_assets": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "pose_reference": "miya/13f179a29997463ca098831ecb206ee9.png"
+        },
+        "allow_transparency": false
+      },
+      "files": [
+        {
+          "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/0b1bc7bb-8c1d-4b8e-ab35-f0bbbed20f20/Miya/creative/reference_pose_00011_.png",
+          "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00011_.png&subfolder=Miya%5Ccreative&type=output"
+        }
+      ],
+      "local_paths": [
+        "D:/MiyaFactory/Miya/data/artwork/comfyui/0b1bc7bb-8c1d-4b8e-ab35-f0bbbed20f20/Miya/creative/reference_pose_00011_.png"
+      ]
+    },
+    "scene_with_identity": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "在参考的带鼠尾草绿拱窗、木书架与暖木地板的房间里，弥娅自然地蹲下翻看放在低矮架子上的一本书。中远景，能同时看见弥娅和拱窗。细腻动漫插画，不把平面示意的线条画法带进成图。",
+        "parameters_json": {
+          "seed": 43780626,
+          "width": 768,
+          "height": 1024,
+          "steps": 32,
+          "cfg": 1.0,
+          "resolution": 768,
+          "style_mode": "life",
+          "origin_pattern": false,
+          "state": "好奇地寻找一本书",
+          "scene": "白天家中书角",
+          "outfit": "雾蓝长袖毛衣、米白长裙，保留蓝色花饰",
+          "lighting": "拱窗进来的散射日光",
+          "identity_reference_2": "miya/4e4ff82a85eb46b3a25744dc87414762.png",
+          "scene_reference": "miya/be338764c1264d8b86320a803c2f096f.png"
+        }
+      },
+      "status": "success",
+      "prompt_id": "4be9ad43-f0cf-496a-809e-6f9528185afa",
+      "workflow": "miya_reference",
+      "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。",
+      "creative": {
+        "mode": "reference_pose",
+        "mode_label": "参考图姿势创作",
+        "reference_policy": "local_reference_image",
+        "reference_uploaded": false,
+        "reference_asset": "miya_moonlight_v1_reference.png",
+        "reference_assets": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "identity_reference_2": "miya/4e4ff82a85eb46b3a25744dc87414762.png",
+          "scene_reference": "miya/be338764c1264d8b86320a803c2f096f.png"
+        },
+        "allow_transparency": false
+      },
+      "files": [
+        {
+          "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/4be9ad43-f0cf-496a-809e-6f9528185afa/Miya/creative/reference_pose_00012_.png",
+          "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00012_.png&subfolder=Miya%5Ccreative&type=output"
+        }
+      ],
+      "local_paths": [
+        "D:/MiyaFactory/Miya/data/artwork/comfyui/4be9ad43-f0cf-496a-809e-6f9528185afa/Miya/creative/reference_pose_00012_.png"
+      ]
+    }
+  }
+}

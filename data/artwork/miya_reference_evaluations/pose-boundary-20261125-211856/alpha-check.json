@@ -1,0 +1,31 @@
+{
+  "over_shoulder": {
+    "mode": "RGBA",
+    "zero_alpha_pixels": 298,
+    "near_transparent_pixels_alpha_lt_16": 298,
+    "alpha_zero_bounds_xyxy": [
+      448,
+      896,
+      467,
+      912
+    ]
+  },
+  "rear_view": {
+    "mode": "RGBA",
+    "zero_alpha_pixels": 0,
+    "near_transparent_pixels_alpha_lt_16": 0,
+    "alpha_zero_bounds_xyxy": null
+  },
+  "high_angle": {
+    "mode": "RGBA",
+    "zero_alpha_pixels": 0,
+    "near_transparent_pixels_alpha_lt_16": 0,
+    "alpha_zero_bounds_xyxy": null
+  },
+  "motion_full_body": {
+    "mode": "RGBA",
+    "zero_alpha_pixels": 0,
+    "near_transparent_pixels_alpha_lt_16": 0,
+    "alpha_zero_bounds_xyxy": null
+  }
+}

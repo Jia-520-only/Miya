@@ -41,6 +41,42 @@ _POSITIVE_WORDS = ("positive", "正面", "正向")
 _IMAGE_CLASSES = {"loadimage", "loadimagegoohai"}
 _VIDEO_CLASSES = {"vhs_loadvideo", "loadvideo", "h3consolereferenceclip"}
 _AUDIO_CLASSES = {"loadaudio", "loadaudiooutput", "h3consolereferenceclip"}
+# Older saved canvases omit descriptors for inline widgets. Resolve only
+# known layouts rather than guessing the order for arbitrary custom nodes.
+_LEGACY_WIDGET_LAYOUTS = {
+    "LoadImage": ("image", None),
+    "LoadImageMask": ("image", "channel", None),
+    "ImageCrop": ("width", "height", "x", "y"),
+    "CropMask": ("x", "y", "width", "height"),
+    "CheckpointLoaderSimple": ("ckpt_name",),
+    "DifferentialDiffusion": ("strength",),
+    "CLIPTextEncode": ("text",),
+    "KSampler": ("seed", None, "steps", "cfg", "sampler_name", "scheduler", "denoise"),
+    "ImageCompositeMasked": ("x", "y", "resize_source"),
+    "SaveImage": ("filename_prefix",),
+}
+
+
+def _normalize_legacy_widgets(workflow):
+    for node in workflow["nodes"]:
+        layout = _LEGACY_WIDGET_LAYOUTS.get(node.get("type"))
+        values = node.get("widgets_values")
+        inputs = node.get("inputs") or []
+        if (not layout or not isinstance(values, list) or len(values) != len(layout)
+                or isinstance(node.get("widgets_values_named"), dict)
+                or any(entry.get("widget") for entry in inputs)):
+            continue
+        if node["type"] == "KSampler" and (not isinstance(values[1], str) or values[1] not in _SEED_CONTROLS):
+            continue
+        if node["type"] in {"LoadImage", "LoadImageMask"} and values[-1] != "image":
+            continue
+        widgets = {field: value for field, value in zip(layout, values) if field is not None}
+        existing = {entry.get("name") for entry in inputs}
+        node["widgets_values_named"] = {field: value for field, value in widgets.items() if field not in existing}
+        node["inputs"] = [*inputs, *(
+            {"name": field, "widget": {"name": field}, "link": None}
+            for field in node["widgets_values_named"]
+        )]
 
 
 def _safe_workflow_path(value):
@@ -113,6 +149,7 @@ async def _get_workflow(client, path, items):
     workflow = payload.get("workflow")
     if not isinstance(workflow, dict) or not isinstance(workflow.get("nodes"), list):
         raise ValueError("所选文件不是可识别的 ComfyUI 画布工作流")
+    _normalize_legacy_widgets(workflow)
     item = next(entry for entry in items if entry.get("path") == path)
     return path, workflow, item
 
@@ -246,6 +283,24 @@ def _prompt_fields(workflow):
                 role = "positive"
             if role:
                 fields[f"{node['id']}.{field}"] = role
+    # When the encoder has no descriptive title, its sampler socket is
+    # authoritative. A shared encoder is intentionally not auto-overridden.
+    sampler_roles = {}
+    for node in nodes.values():
+        if node.get("type") != "KSampler":
+            continue
+        for entry in node.get("inputs", []):
+            role = entry.get("name")
+            link = links.get(entry.get("link"))
+            if role in {"positive", "negative"} and link is not None:
+                source = nodes.get(str(link[1]), {})
+                if source.get("type") == "CLIPTextEncode" and "text" in _widget_values(source):
+                    sampler_roles.setdefault(f"{source['id']}.text", set()).add(role)
+    for field, roles in sampler_roles.items():
+        if len(roles) == 1:
+            fields[field] = next(iter(roles))
+        else:
+            fields.pop(field, None)
     return fields
 
 

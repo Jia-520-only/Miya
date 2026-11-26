@@ -49,7 +49,7 @@ function formatTime(iso: string): string {
         >
         <div class="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
           <div class="text-xs text-white truncate">{{ img.prompt?.slice(0, 30) || '' }}</div>
-          <div class="text-2xs text-gray-400">{{ formatTime(img.created_at) }}</div>
+          <div class="text-2xs text-gray-400">{{ formatTime(img.createdAt) }}</div>
         </div>
         <button
           class="absolute top-1 right-1 w-5 h-5 rounded-full bg-red-600/80 text-white text-xs opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"

@@ -45,6 +45,10 @@ def hub(monkeypatch):
     instance._get_platform_routing_config = lambda: {"mode": "priority"}
     instance._send_by_priority = AsyncMock(return_value=False)
     monkeypatch.setattr("core.management_api.get_management_api", lambda: None)
+    async def allow_public_message(message, **_kwargs):
+        return message
+
+    monkeypatch.setattr("memory.privacy.check_public_reply", allow_public_message)
     return instance
 
 

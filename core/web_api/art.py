@@ -3,16 +3,23 @@
 提供 AI 绘画生成、画廊管理、引擎查询等接口
 """
 
-import json
+import asyncio
 import logging
-import time
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field, StrictBool
 from starlette.responses import Response
 
+from core.web_api.desktop_access import require_local_desktop
+from core.web_api.miya_creative_library import INPUT_LIMIT, normalized_reference
+
 logger = logging.getLogger("web_api.art")
+
+
+class ArtReference(BaseModel):
+    role: Literal["reference_image", "style_reference", "scene_reference", "pose_reference"]
+    image_data: str = Field(min_length=1, max_length=4 * ((INPUT_LIMIT + 2) // 3))
 
 
 class ArtGenerateRequest(BaseModel):
@@ -26,6 +33,11 @@ class ArtGenerateRequest(BaseModel):
     seed: Optional[int] = None
     num_images: int = 1
     style: str = ""
+
+
+class DesktopArtGenerateRequest(ArtGenerateRequest):
+    references: list[ArtReference] = Field(min_length=1, max_length=4)
+    confirm_reference_upload: StrictBool = False
 
 
 class ArtRoutes:
@@ -72,18 +84,51 @@ class ArtRoutes:
 
         @router.post("/generate")
         async def generate_art(req: ArtGenerateRequest):
-            result = await self.manager.generate(
-                prompt=req.prompt,
-                provider=req.provider,
-                negative_prompt=req.negative_prompt,
-                width=req.width,
-                height=req.height,
-                steps=req.steps,
-                cfg_scale=req.cfg_scale,
-                seed=req.seed,
-                num_images=req.num_images,
-                style=req.style,
-            )
+            return await run_generation(req)
+
+        @router.post("/generate-with-references")
+        async def generate_with_references(req: DesktopArtGenerateRequest, request: Request):
+            await require_local_desktop(request)
+            if not req.prompt.strip():
+                raise HTTPException(422, "请填写画面描述。")
+            if req.provider not in {"comfyui", "proxy_image"}:
+                raise HTTPException(422, "使用参考图时，请明确选择本机 ComfyUI 或中转站绘图。")
+            if req.provider == "proxy_image" and req.confirm_reference_upload is not True:
+                raise HTTPException(403, "请选择允许上传本次选中的参考图后再生成。")
+            if len({ref.role for ref in req.references}) != len(req.references):
+                raise HTTPException(422, "每种用途只能选择一张图。")
+            if req.provider == "comfyui" and (req.num_images != 1 or any(
+                not 512 <= size <= 2048 or size % 32 for size in (req.width, req.height)
+            )):
+                raise HTTPException(422, "本机参考图一次生成一张，宽高须为 512–2048 范围内 32 的倍数。")
+            try:
+                references = await asyncio.to_thread(
+                    lambda: {ref.role: normalized_reference(ref.image_data) for ref in req.references}
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return await run_generation(req, references)
+
+        async def run_generation(req: ArtGenerateRequest, references: dict[str, bytes] | None = None):
+            if references and req.provider == "comfyui":
+                from core.web_api.miya_art_references import draw_local_reference
+
+                result = await draw_local_reference(req.prompt, req.negative_prompt, req.width,
+                                                    req.height, req.seed, references)
+            else:
+                result = await self.manager.generate(
+                    prompt=req.prompt,
+                    provider=req.provider,
+                    negative_prompt=req.negative_prompt,
+                    width=req.width,
+                    height=req.height,
+                    steps=req.steps,
+                    cfg_scale=req.cfg_scale,
+                    seed=req.seed,
+                    num_images=req.num_images,
+                    style=req.style,
+                    **({"reference_images": references} if references else {}),
+                )
 
             saved_entries = []
             if result.success and result.images:
@@ -149,6 +194,6 @@ class ArtRoutes:
         @router.post("/mcp/generate")
         async def mcp_generate(req: ArtGenerateRequest):
             """供 MCP 服务内部调用 — 弥娅主动绘画"""
-            return await generate_art(req)
+            return await run_generation(req)
 
         return router

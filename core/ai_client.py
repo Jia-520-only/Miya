@@ -11,6 +11,7 @@ import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -71,6 +72,14 @@ class BaseAIClient:
             self._tool_context_var = ContextVar(f"miya_ai_tool_context_{id(self)}", default=None)
         self._tool_context_var.set(context)
 
+    @property
+    def last_reasoning_content(self) -> str:
+        return self._reasoning_content.get()
+
+    @last_reasoning_content.setter
+    def last_reasoning_content(self, value: str) -> None:
+        self._reasoning_content.set(value)
+
     def __init__(self, api_key: str, model: str, **kwargs):
         self.api_key = api_key
         self.model = model
@@ -81,7 +90,7 @@ class BaseAIClient:
         self.use_compact_prompt: bool = kwargs.get("use_compact_prompt", False)
         self.enable_prompt_cache: bool = kwargs.get("enable_prompt_cache", True)
         self.prompt_cache = get_global_prompt_cache() if self.enable_prompt_cache else None
-        self.last_reasoning_content: str = ""
+        self._reasoning_content: ContextVar[str] = ContextVar("miya_reply_reasoning", default="")
 
     def set_tool_registry(self, tool_registry: Callable):
         """设置工具注册表
@@ -918,10 +927,18 @@ class BaseAIClient:
 
     async def _dispatch_tool_execution(self, tool_name: str, args: Dict[str, Any], tool_context: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """经 ToolNet 注册表执行工具；工具不在注册表时返回 None 由调用方回退 gestalt。"""
+        from core.miya_appearance_intent import FOLLOW_TOOL
+        from core.miya_picture_intent import PICTURE_TOOL
+        from core.screen_companion_intent import INVITATION_TOOL, UNSCOPED_SCREEN_TOOLS, selected_window_turn
+
+        context = tool_context if isinstance(tool_context, dict) else {}
+        if tool_name in {PICTURE_TOOL, FOLLOW_TOOL}:
+            return '{"status":"rejected","message":"此能力只能在已开启的桌面私聊回复里使用。"}'
+        if tool_name == INVITATION_TOOL or (tool_name in UNSCOPED_SCREEN_TOOLS and selected_window_turn(context)):
+            return '{"status":"rejected","message":"当前工具链没有这个窗口的共享权限。"}'
         subnet = _get_toolnet_subnet()
         if subnet is None or not subnet.registry.get_tool(tool_name):
             return None
-        context = tool_context if isinstance(tool_context, dict) else {}
         context_user = context.get("user_id")
         try:
             # 保留完整会话上下文。此前这里只传 user_id，导致群聊工具执行时
@@ -1126,6 +1143,7 @@ class OpenAIClient(BaseAIClient):
         Returns:
             AI回复
         """
+        self.last_reasoning_content = ""
         if not self.client:
             raise RuntimeError("OpenAI客户端未初始化，请安装openai库")
 
@@ -1283,9 +1301,14 @@ class OpenAIClient(BaseAIClient):
                 # if "deepseek" in self.model.lower() and "v4" in self.model.lower():
                 #     request_params["enable_search"] = True
 
+                request_started = perf_counter()
                 try:
                     response = await self.client.chat.completions.create(**request_params)
+                    logger.info("[AIClient] 模型请求完成 | model=%s | round=%s | seconds=%.2f",
+                                self.model, iteration + 1, perf_counter() - request_started)
                 except Exception as local_err:
+                    logger.warning("[AIClient] 模型请求失败 | model=%s | round=%s | seconds=%.2f | error=%s",
+                                   self.model, iteration + 1, perf_counter() - request_started, type(local_err).__name__)
                     # 本地模型掉线/超时/报错：别让对话卡住，直接交给云端
                     if self._is_local_backend():
                         logger.warning("[AIClient] 本地模型调用失败(%s)，自动改走云端", local_err)
@@ -1317,7 +1340,7 @@ class OpenAIClient(BaseAIClient):
                     logger.info(f"[AIClient] 检测到思考过程，长度: {len(reasoning_content)}")
 
                 # 如果没有工具调用，检查是否需要强制调用工具
-                if not message.tool_calls:
+                if not message.tool_calls or not tools or tool_choice == "none":
                     logger.debug(f"[AIClient] OpenAI返回纯文本（无工具调用），tool_choice={tool_choice}")
                     logger.debug(f"[AIClient] 返回内容预览: {message.content[:200] if message.content else '(无内容)'}")
 
@@ -1425,6 +1448,36 @@ class OpenAIClient(BaseAIClient):
                 import asyncio
 
                 # 并发执行多工具调用以降低延迟
+                from core.miya_appearance_intent import (
+                    EXTERNAL_REPLY_MAX_LENGTH, FOLLOW_TOOL, PROPOSED_RESULT, choose_expression,
+                )
+                from core.miya_picture_intent import PICTURE_TOOL, request_picture
+                from core.screen_companion_intent import INVITATION_TOOL, request_companion_invitation
+
+                scoped_tools = {INVITATION_TOOL: request_companion_invitation, PICTURE_TOOL: request_picture,
+                                FOLLOW_TOOL: choose_expression}
+                exposed_tools = {tool.get("function", {}).get("name") for tool in tools}
+
+                inline_appearance_reply = ""
+
+                async def execute_turn_tool(call):
+                    nonlocal inline_appearance_reply
+                    name = call.function.name
+                    if name in scoped_tools:
+                        if name not in exposed_tools:
+                            return call, '{"status":"rejected","message":"本轮未提供此桌面专用工具。"}'
+                        try:
+                            args = json.loads(call.function.arguments or "{}")
+                        except (TypeError, ValueError):
+                            args = None
+                        result = scoped_tools[name](self.tool_context or {}, args)
+                        if len(tool_calls) == 1 and name == FOLLOW_TOOL and result == PROPOSED_RESULT:
+                            reply = args.get("reply_text")
+                            if isinstance(reply, str) and 0 < len(reply.strip()) <= EXTERNAL_REPLY_MAX_LENGTH:
+                                inline_appearance_reply = reply.strip()
+                        return call, result
+                    return await self._execute_tool_call(call, self.tool_context)
+
                 can_concurrent = self._can_concurrent
 
                 if can_concurrent:
@@ -1433,7 +1486,7 @@ class OpenAIClient(BaseAIClient):
 
                     async def _exec_concurrent(tc):
                         try:
-                            _, r = await self._execute_tool_call(tc, self.tool_context)
+                            _, r = await execute_turn_tool(tc)
                             return tc, r
                         except Exception as exc:
                             logger.error(f"[AIClient] 工具 {tc.function.name} 执行异常: {exc}")
@@ -1520,7 +1573,7 @@ class OpenAIClient(BaseAIClient):
                     final_detected = False
                     executed_results = []
                     for tool_call in tool_calls:
-                        _, result = await self._execute_tool_call(tool_call, self.tool_context)
+                        _, result = await execute_turn_tool(tool_call)
 
                         # 检查FINAL标记
                         final_marker = self._handle_final_marker(result)
@@ -1555,6 +1608,12 @@ class OpenAIClient(BaseAIClient):
                         logger.info(
                             f"[AIClient] 工具结果已添加到对话历史: {result[:100] if result else '(无结果)'}"
                         )
+
+                if inline_appearance_reply:
+                    self.last_reasoning_content = reasoning_content or ""
+                    logger.info("[AIClient] 小窗选择与文字回复已同轮生成 | model=%s | round=%s",
+                                self.model, iteration + 1)
+                    return inline_appearance_reply
 
                 iteration += 1
 
@@ -1799,7 +1858,7 @@ class OpenAIClient(BaseAIClient):
                                 if tc_delta.function.arguments:
                                     buf["function"]["arguments"] += tc_delta.function.arguments
 
-                if tool_call_buffer:
+                if tool_call_buffer and tools and tool_choice != "none":
                     tool_calls_list = [tool_call_buffer[i] for i in sorted(tool_call_buffer.keys())]
 
                     logger.info(f"[AIClient-stream] 检测到 {len(tool_calls_list)} 个工具调用")

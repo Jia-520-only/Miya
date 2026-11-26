@@ -140,6 +140,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         'live2d-app': resolve(__dirname, 'src/live2d-app/index.html'),
+        'appearance-app': resolve(__dirname, 'src/appearance-app/index.html'),
       },
       output: {
         manualChunks(id) {

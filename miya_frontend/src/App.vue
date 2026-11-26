@@ -13,6 +13,7 @@ import TitleBar from '@/components/TitleBar.vue'
 import TopStatusBar from '@/components/TopStatusBar.vue'
 import { useElectron } from '@/composables/useElectron'
 import { useMIYARealtime } from '@/composables/useMIYARealtime'
+import { useScreenCompanion } from '@/composables/useScreenCompanion'
 import { isLegacyBackground } from '@/utils/backgroundAssets'
 import { useCameraVision } from '@/utils/cameraVision'
 import { destroyParallax, initParallax } from '@/utils/parallax'
@@ -27,7 +28,14 @@ useElectron()
 
 const floatingState = ref<FloatingState>('classic')
 let cleanupFloatingState: (() => void) | undefined
+let cleanupWindowHidden: (() => void) | undefined
 const isFloatingMode = computed(() => floatingState.value !== 'classic')
+const { endCompanionSession } = useScreenCompanion()
+const stopWindowShare = () => { void endCompanionSession() }
+watch(isFloatingMode, (floating) => {
+  // Floating mode has no persistent share indicator/stop control.
+  if (floating) stopWindowShare()
+})
 const isHome = computed(() => route.path === '/')
 const homeAmbientEnabled = ref(false)
 
@@ -75,10 +83,12 @@ watch([isHome, homeGalleryVisible], ([home, visible]) => {
 onMounted(async () => {
   syncHomeAmbient()
   window.addEventListener('miya-haloflux-ambient-change', syncHomeAmbient)
+  window.addEventListener('pagehide', stopWindowShare)
   if (isHome.value && homeGalleryVisible.value)
     initParallax()
   connectWS()
   if (isElectron) {
+    cleanupWindowHidden = window.electronAPI?.onHidden?.(stopWindowShare)
     window.electronAPI?.floating.getState().then((s: FloatingState) => {
       floatingState.value = s
     })
@@ -97,9 +107,12 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('miya-haloflux-ambient-change', syncHomeAmbient)
+  window.removeEventListener('pagehide', stopWindowShare)
+  stopWindowShare()
   disconnectWS()
   destroyParallax()
   cleanupFloatingState?.()
+  cleanupWindowHidden?.()
 })
 </script>
 

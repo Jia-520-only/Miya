@@ -1,7 +1,7 @@
 {
   "name": "art_service",
   "displayName": "AI 绘画",
-  "description": "让弥娅主动调用 AI 绘画引擎生成图片——支持 ComfyUI、DALL·E、NovelAI、CogView、通义万相；通过本机 ComfyUI 工作台调用现有中文 AI 助手、绘图和 H3 视频生成。",
+  "description": "让弥娅主动调用 AI 绘画引擎生成图片——支持 ComfyUI、DALL·E、NovelAI、CogView、通义万相；通过本机 ComfyUI 工作台调用局部表情、弥娅自由创作、绘图和 H3 视频生成。",
   "agentType": "mcp",
   "entryPoint": {
     "module": "mcpserver.art_service.service",
@@ -14,7 +14,7 @@
         "description": "生成一张 AI 绘画图片。支持多引擎：ComfyUI(本地)、DALL·E、NovelAI、CogView、通义万相。生成后返回 local_paths(绝对路径可直接用于 send_platform_file) 和 image_urls。适用场景：'帮我画一幅...'、'生成一张...的图'、'画一个动漫角色'",
         "parameters": {
           "prompt": "string - 画面描述",
-          "provider": "string - 绘画引擎 (comfyui/dalle/novelai/cogview/tongyi, 默认自动选择)",
+          "provider": "string - 绘画引擎 (proxy_image/comfyui/dalle/novelai/cogview/tongyi, 默认自动选择)",
           "negative_prompt": "string - 负面提示词（不希望出现的元素）",
           "width": "int - 宽度 (默认 1024)",
           "height": "int - 高度 (默认 1024)",
@@ -36,15 +36,15 @@
       },
       {
         "name": "comfyui",
-        "description": "本机 ComfyUI 工作流入口。用户提出画图、视频、编辑、换人、超分等需求时，先用 search_workflows(query=需求关键词) 搜索最多6个候选，根据名称和用途选最匹配的 workflow_path，再 describe_workflow 查看参数和可执行状态，最后 generate_workflow。parameters_json 用工作流描述里列出的 node_id.field 键覆盖参数。不要把全部工作流目录展开到对话。工作流缺少节点或含停用节点时不可提交。generate_workflow 返回 queued 只代表入队，必须用 get_task 查到 success 才能声称完成；同一任务不要重复提交。完成后用 send_platform_file 发送 local_paths。固定 image/video 工作流仍可用原 generate 流程。",
+        "description": "本机 ComfyUI 工作流入口。弥娅有参考图的日常创作直接用 generate + miya_reference，默认只用月光母图。用户指定其他弥娅照片、场景或姿势图时，通过 upload_media 导入本机 ComfyUI input 后按角色传入，不发送到云端；未要求时不用姿势图。同构图局部表情搜索「月光 表情」，使用保存的月光表情组工作流和原有蒙版。要求本机展示时保留图片在本机。其他保存的工作流可用 search_workflows → describe_workflow → generate_workflow，不能提交缺少或停用必要节点的工作流。queued 只代表入队，get_task 返回 success 后才可用 send_platform_file 发送 local_paths；needs_review 表示候选不应直接送出，勿自动重新提交。",
         "parameters": {
           "action": "string - search_workflows / describe_workflow / generate_workflow / list_workflows / assist_prompt / upload_media / generate / get_task",
-          "workflow": "string - 可选，image 绘图或 video 视频；默认 image",
+          "workflow": "string - 可选，image 绘图、miya_free 弥娅自由创作、miya_reference 弥娅参考图创作或 video 视频；默认 image",
           "query": "string - 可选，search_workflows 使用的需求关键词，例如人物替换、文生图、视频、超分",
           "limit": "int - 可选，搜索候选数量，默认6，最多8",
           "workflow_path": "string - 可选，必须使用 search_workflows 返回的 workflow_path，用于 describe_workflow 或 generate_workflow",
           "prompt": "string - 可选，assist_prompt 时为中文需求；generate 时为最终提示词",
-          "parameters_json": "string - 可选，JSON对象字符串。固定工作流示例 {\"width\":512,\"height\":512,\"seed\":42}；自主工作流使用 describe_workflow 返回的 node_id.field 键，例如 {\"10.image\":\"miya/xxx.png\",\"3.seed\":42}",
+          "parameters_json": "string - 可选，JSON对象。miya_free/miya_reference 提供 state、scene、outfit、lighting、style_mode、origin_pattern 等；miya_reference 可传 reference_image 替换人物主图、identity_reference_2/3 添加同一角色的角度、style_reference 添加独立画风图、scene_reference 添加场景、pose_reference 添加姿势。素材值用 upload_media 返回的 input_name；只有明确要求透明时才设 allow_transparency=true。已保存工作流使用 describe_workflow 的 node_id.field 键。",
           "file_path": "string - 可选，仅 upload_media 使用，本机素材文件的绝对路径；返回 input_name",
           "prompt_id": "string - 可选，仅 get_task 使用，generate 返回的任务编号",
           "wait_seconds": "number - 可选，仅 get_task 使用，每次最多等待20秒，默认20；0表示立即查询"

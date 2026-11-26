@@ -27,6 +27,16 @@ qq:
     user_whitelist: []                    # 用户白名单（空表示允许所有用户）
     user_blacklist: []                    # 用户黑名单
 
+  # QQ 官方机器人使用 OpenID，与 OneBot 数字 QQ 号完全独立
+  official_access_control:
+    enabled: false
+    group_whitelist: []                   # 群 OpenID
+    group_blacklist: []
+    channel_whitelist: []                 # 频道 ID
+    channel_blacklist: []
+    user_whitelist: []                    # 用户 OpenID
+    user_blacklist: []
+
   # ===== 多媒体处理 =====
   multimedia:
     # 图片处理
@@ -192,6 +202,11 @@ qq:
     only_group: false                     # 是否仅对群聊生效（false时私聊也参与消息汇总）
     cooldown_seconds: 3                   # 两条消息间隔小于此时长才触发窗口期
     status_message: ""                    # 窗口期内的状态提示（留空则不发送）
+
+  # QQ 官方群 @ 消息独立配置：关闭合并时仍按群串行处理
+  official_group_batching:
+    enabled: true
+    burst_window_seconds: 0.6             # 首条消息起算，秒；0 表示不合并
 
   # ===== 消息队列配置 =====
   # 6车道优先级队列：superadmin/群超级管理员/私聊/群@/群普通/后台

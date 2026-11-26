@@ -211,6 +211,11 @@ class WeComPlatform(WebhookPlatform):
                     return "success"
 
                 if content.strip() and user_id:
+                    from core.miya_external_appearance import ExternalAppearanceReceipt
+
+                    msg_id = getattr(msg, "id", "")
+                    appearance_receipt = (ExternalAppearanceReceipt(str(msg_id))
+                                          if platform._crypto and isinstance(msg, WxTextMsg) and msg_id else None)
                     response = await platform.route_to_decision_hub(
                         content=content,
                         user_id=user_id,
@@ -218,18 +223,23 @@ class WeComPlatform(WebhookPlatform):
                         extra={"agent_id": agent_id, "raw_message": msg},
                         images=images if images else None,
                         files=files if files else None,
+                        **({"appearance_receipt": appearance_receipt} if appearance_receipt else {}),
                     )
                     if response and platform._client:
                         try:
                             target_agent = agent_id or platform._agent_id
                             if target_agent:
-                                await asyncio.get_running_loop().run_in_executor(
+                                result = await asyncio.get_running_loop().run_in_executor(
                                     None,
                                     platform._client.message.send_text,
                                     target_agent,
                                     user_id,
                                     response,
                                 )
+                                if (appearance_receipt and isinstance(result, dict) and type(result.get("errcode")) is int
+                                        and result["errcode"] == 0 and not any(result.get(k) for k in
+                                        ("invaliduser", "invalidparty", "invalidtag", "unlicenseduser"))):
+                                    appearance_receipt.accepted()
                         except Exception as e:
                             logger.warning(f"[wecom] 发送回复失败: {e}")
 

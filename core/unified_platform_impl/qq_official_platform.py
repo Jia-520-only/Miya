@@ -7,18 +7,51 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import re
+from collections import deque
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.miya_action import track_action
 from core.unified_platform.base import BasePlatform
+from memory.context_identity import ContextIdentity
 
 from .message_mixin import MessageMixin
 
 logger = logging.getLogger("Miya.Platform.QQOfficial")
+
+
+@dataclass(frozen=True)
+class _GroupEvent:
+    message: Any
+    sender_id: str
+    message_id: str
+    received_at: float
+    batch_text: str = ""
+
+
+def _sender_id(msg: Any) -> str:
+    author = getattr(msg, "author", None)
+    return str(
+        getattr(author, "member_openid", None)
+        or getattr(author, "user_openid", None)
+        or getattr(author, "id", None)
+        or ""
+    )
+
+
+def _openid_list(value: Any) -> set[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple, set)):
+        return set()
+    return {str(item).strip() for item in value if str(item).strip()}
 
 
 def _parse_attachments(msg: Any, file_category: str = "file") -> List[Any]:
@@ -121,11 +154,45 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
     health_check_interval = 30.0
     command_reply_via_response = True
     supports_channel_reaction = True
+    _group_queue_limit = 60
+    _group_worker_limit = 100
+    _group_batch_limit = 15
+
+    @staticmethod
+    def _is_message_allowed(kind: str, user_id: str, group_id: str = "", channel_id: str = "") -> bool:
+        """Apply official-platform OpenID rules without changing OneBot QQ-ID rules."""
+        try:
+            from config.config_utils import get_qq_config
+
+            rules = get_qq_config("qq", "official_access_control", default={}) or {}
+        except Exception:
+            logger.exception("[qqofficial] 读取官方平台访问控制配置失败，按默认允许处理")
+            return True
+        if not isinstance(rules, dict) or not rules.get("enabled", False):
+            return True
+
+        dimensions = [("user", user_id)]
+        if kind == "group":
+            dimensions.append(("group", group_id))
+        elif kind == "channel":
+            dimensions.append(("channel", channel_id))
+
+        for dimension, identifier in dimensions:
+            if not identifier:
+                continue
+            blocked = _openid_list(rules.get(f"{dimension}_blacklist"))
+            allowed = _openid_list(rules.get(f"{dimension}_whitelist"))
+            if identifier in blocked or (allowed and identifier not in allowed):
+                return False
+        return True
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         BasePlatform.__init__(self, config)
         self._bot_client = None
         self._bot_task: Optional[asyncio.Task] = None
+        self._group_queues: dict[str, deque[_GroupEvent]] = {}
+        self._group_workers: dict[str, asyncio.Task] = {}
+        self._group_events_closing = False
         self._msg_seq_counter = 0
         self._reply_context: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
             f"qqofficial_reply_{id(self)}", default=None
@@ -197,17 +264,230 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
             logger.error("[qqofficial] 文本发送失败: %s", e)
             return False
 
-    async def _handle_message(self, msg: Any, kind: str) -> None:
+    def _message_text(self, msg: Any, kind: str) -> str:
+        content = (getattr(msg, "content", "") or "").strip()
+        if kind in {"group", "channel"}:
+            bot_id = self.bot_qq or str(getattr(getattr(self._bot_client, "robot", None), "id", "") or "")
+            if bot_id:
+                content = re.sub(r"<@!?" + re.escape(str(bot_id)) + r">", "", content).strip()
+        return content
+
+    @staticmethod
+    def _group_burst_window() -> float:
+        from config.config_utils import get_qq_config
+
+        rules = get_qq_config("qq", "official_group_batching", default={})
+        if not isinstance(rules, dict) or not rules.get("enabled", True):
+            return 0.0
+        try:
+            return max(0.0, min(2.0, float(rules.get("burst_window_seconds", 0.6))))
+        except (TypeError, ValueError):
+            return 0.6
+
+    def _enqueue_group_message(self, msg: Any) -> None:
+        """Queue authorized @ events before attachments or shared processing."""
+        group_id = str(getattr(msg, "group_openid", "") or "")
+        sender_id = _sender_id(msg)
+        if self._group_events_closing or not group_id or not sender_id:
+            return
+        if not self._is_message_allowed("group", sender_id, group_id):
+            return
+
+        queue = self._group_queues.get(group_id)
+        if queue is None:
+            if len(self._group_workers) >= self._group_worker_limit:
+                logger.warning("[qqofficial] 活跃群处理任务已达上限，忽略新事件")
+                return
+            queue = deque()
+        if len(queue) >= self._group_queue_limit:
+            logger.warning("[qqofficial] 群 %s 消息队列已满，忽略新事件", group_id)
+            return
+
+        message_id = str(getattr(msg, "id", "") or "")
+        text = self._message_text(msg, "group")
+        # botpy creates an empty _MessageRef even when the event is not a reply.
+        reference = getattr(msg, "message_reference", None)
+        plain = (
+            bool(message_id)
+            and not text.startswith("/")
+            and not getattr(msg, "attachments", None)
+            and not getattr(reference, "message_id", None)
+        )
+        queue.append(_GroupEvent(
+            msg, sender_id, message_id, asyncio.get_running_loop().time(), text if plain else "",
+        ))
+        if group_id not in self._group_workers:
+            self._group_queues[group_id] = queue
+            self._group_workers[group_id] = asyncio.create_task(self._run_group_worker(group_id, queue))
+
+    async def _run_group_worker(self, group_id: str, queue: deque[_GroupEvent]) -> None:
+        try:
+            while queue:
+                first = queue.popleft()
+                batch = [first]
+                window = self._group_burst_window() if first.batch_text else 0.0
+                if window:
+                    deadline = first.received_at + window
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                    while queue and len(batch) < self._group_batch_limit:
+                        next_event = queue[0]
+                        if (
+                            next_event.received_at > deadline
+                            or not next_event.batch_text
+                            or next_event.sender_id != first.sender_id
+                        ):
+                            break
+                        batch.append(queue.popleft())
+
+                if len(batch) == 1:
+                    await self._handle_message(first.message, "group")
+                else:
+                    content = f"[短时间连续消息 {len(batch)} 条]\n" + "\n".join(event.batch_text for event in batch)
+                    await self._handle_message(
+                        batch[-1].message, "group", batch_content=content,
+                        batch_message_ids=tuple(event.message_id for event in batch),
+                    )
+        finally:
+            self._group_queues.pop(group_id, None)
+            self._group_workers.pop(group_id, None)
+
+    async def _stop_group_workers(self) -> None:
+        self._group_events_closing = True
+        workers = tuple(self._group_workers.values())
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        # A task cancelled before its first turn never enters its finally block.
+        self._group_workers.clear()
+        self._group_queues.clear()
+
+    async def _post_c2c_text_once(self, target: str, chunk: str) -> Any:
+        from botpy.http import Route
+
+        route = Route("POST", "/v2/users/{openid}/messages", openid=target)
+        # botpy's public send retries a reset. Start at its terminal attempt
+        # so a reset/timeout after a write cannot cause a second POST.
+        return await self._bot_client.api._http.request(route, retry_time=2, json={
+            "openid": target, "msg_type": 0, "content": chunk, **self._reply_params(target, "c2c"),
+        })
+
+    async def _deliver_c2c_text(
+        self, scope: dict, text: str, feedback, *, commit, identity: ContextIdentity,
+    ) -> asyncio.CancelledError | None:
+        from botpy.errors import AuthenticationFailedError, ForbiddenError, MethodNotAllowedError, NotFoundError
+
+        chunks = self._split_long_line(text.strip(), 500)
+        accepted: list[tuple[str, str]] = []
+        status = "accepted"
+        reason = ""
+        cancelled = None
+        if not self._bot_client:
+            status, reason = "not_sent", "client_unavailable"
+        else:
+            for chunk in chunks:
+                try:
+                    receipt = await self._post_c2c_text_once(scope["user_id"], chunk)
+                    receipt_id = receipt.get("id") if isinstance(receipt, dict) else getattr(receipt, "id", None)
+                    if not isinstance(receipt_id, str) or not receipt_id.strip():
+                        status, reason = "unknown", "missing_receipt"
+                        break
+                    if any(previous_id == receipt_id for previous_id, _ in accepted):
+                        status, reason = "unknown", "duplicate_segment_receipt"
+                        break
+                    accepted.append((receipt_id, chunk))
+                    self._record_message_out()
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+                    status, reason = "unknown", "interrupted"
+                    break
+                except (AuthenticationFailedError, ForbiddenError, MethodNotAllowedError, NotFoundError):
+                    status, reason = "rejected", "qq_rejected"
+                    break
+                except TimeoutError:
+                    status, reason = "unknown", "timeout"
+                    break
+                except Exception as exc:
+                    logger.warning("[qqofficial] C2C 文字结果未知: %s", type(exc).__name__)
+                    status, reason = "unknown", "transport_or_server_error"
+                    break
+        overall = "partial" if accepted and status != "accepted" else status
+        receipt_ids = [receipt_id for receipt_id, _ in accepted]
+        success = {"accepted": True, "not_sent": False, "rejected": False}.get(overall)
+        feedback.result = {
+            "status": overall, "success": success, "reason": reason, "segment_status": status,
+            "segments_total": len(chunks), "accepted_message_ids": receipt_ids,
+            "summary": f"QQ 平台接受了 {len(accepted)}/{len(chunks)} 段文字；不代表已读",
+        }
+        if accepted:
+            delivery_id = scope["delivery_id"]
+            try:
+                await commit({
+                    "platform": "qqofficial", "message_type": "private", "user_id": identity.user_id,
+                    "session_id": identity.session_id, "response": "\n".join(chunk for _, chunk in accepted),
+                    "message_id": delivery_id, "reply_to_message_id": scope["request_id"],
+                    "_meta": {
+                        "memory_event_id": delivery_id, "delivery_id": delivery_id,
+                        "delivery_status": overall, "accepted_message_ids": receipt_ids,
+                        "reply_to_message_id": scope["request_id"], "platform_user_id": scope["user_id"],
+                        "receipt_private_session": identity.session_id,
+                    },
+                })
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                feedback.result["memory_projection"] = "unknown"
+            except Exception:
+                feedback.result["memory_projection"] = "failed"
+                logger.warning("[qqofficial] QQ 已接受的文字未能记入对话", exc_info=True)
+        # Let the action log keep the known receipt(s) even if a send was cancelled.
+        return cancelled
+
+    async def _reply_to_c2c_text(self, target: str, request_id: str, route_args: dict) -> None:
+        key = json.dumps([self.appid or self.bot_qq, self.sandbox, target, request_id], ensure_ascii=True)
+        delivery_id = "qqofficial:text:" + hashlib.sha256(key.encode()).hexdigest()
+        scope = {
+            "platform": "qqofficial", "user_id": target, "request_id": request_id,
+            "session_id": ContextIdentity.resolve(target, platform="qqofficial").session_id,
+            "message_id": delivery_id, "delivery_id": delivery_id,
+        }
+        prepared = None
+
+        def on_reply_ready(hub, perception: dict) -> None:
+            nonlocal prepared
+            prepared = (hub.commit_confirmed_qq_reply, ContextIdentity.from_perception(perception))
+
+        cancelled = None
+        async with track_action(
+            "message.reply", scope, kind="delivery", action_id=delivery_id, claim_once=True,
+        ) as feedback:
+            if feedback is None:
+                return
+            from core.miya_external_appearance import ExternalAppearanceReceipt
+
+            appearance_receipt = ExternalAppearanceReceipt(request_id)
+            response = await self.route_to_decision_hub(
+                **route_args, on_reply_ready=on_reply_ready, appearance_receipt=appearance_receipt,
+            )
+            if not response or not response.strip() or prepared is None:
+                feedback.result = {"status": "not_sent", "success": None, "summary": "没有发出文字回复"}
+                return
+            commit, identity = prepared
+            cancelled = await self._deliver_c2c_text(scope, response, feedback, commit=commit, identity=identity)
+            if cancelled is None and (feedback.result or {}).get("status") == "accepted":
+                appearance_receipt.accepted()
+        if cancelled is not None:
+            raise cancelled
+
+    async def _handle_message(
+        self, msg: Any, kind: str, *, batch_content: str = "", batch_message_ids: tuple[str, ...] = ()
+    ) -> None:
         """统一处理群聊、C2C、频道及频道私信，回复上下文按请求隔离。"""
         if msg is None or getattr(msg, "author", None) is None:
             return
         author = msg.author
-        user_id = str(
-            getattr(author, "member_openid", None)
-            or getattr(author, "user_openid", None)
-            or getattr(author, "id", None)
-            or ""
-        )
+        user_id = _sender_id(msg)
         if not user_id:
             return
         group_id = str(getattr(msg, "group_openid", "") or "")
@@ -215,15 +495,14 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
         target = group_id if kind == "group" else channel_id if kind == "channel" else user_id
         if not target:
             return
+        if not self._is_message_allowed(kind, user_id, group_id, channel_id):
+            logger.info("[qqofficial] 忽略未授权消息: kind=%s user=%s target=%s", kind, user_id, target)
+            return
         token = self._reply_context.set({
             "kind": kind, "target": target, "message_id": str(getattr(msg, "id", "") or ""), "seq": 0
         })
         try:
-            content = (getattr(msg, "content", "") or "").strip()
-            if kind in {"group", "channel"}:
-                bot_id = self.bot_qq or str(getattr(getattr(self._bot_client, "robot", None), "id", "") or "")
-                if bot_id:
-                    content = re.sub(r"<@!?" + re.escape(str(bot_id)) + r">", "", content).strip()
+            content = batch_content or self._message_text(msg, kind)
             images, files = await asyncio.gather(
                 asyncio.to_thread(_parse_attachments, msg, "image"),
                 asyncio.to_thread(_parse_attachments, msg, "file"),
@@ -233,9 +512,12 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
             if not content and not images and not files:
                 return
             extra["message_id"] = str(getattr(msg, "id", "") or "")
+            if batch_message_ids:
+                extra["batch_message_ids"] = list(batch_message_ids)
+                extra["batch_count"] = len(batch_message_ids)
             if kind == "channel":
                 extra["channel_id"] = channel_id
-            response = await self.route_to_decision_hub(
+            route_args = dict(
                 content=content,
                 user_id=user_id,
                 user_name=getattr(author, "username", "") or getattr(author, "nick", "") or user_id,
@@ -246,6 +528,20 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
                 files=files or None,
                 extra=extra,
             )
+            hub = getattr(self._miya_core, "decision_hub", None)
+            if (
+                kind == "c2c" and extra["message_id"] and content and not content.startswith("/")
+                and not getattr(msg, "attachments", None)
+                and callable(getattr(hub, "commit_confirmed_qq_reply", None))
+                and not self._tts_should_voice() and not self._tts_should_local()
+            ):
+                from core.miya_spine import get_existing_spine
+
+                # Explicit no-spine / standalone deployments retain the legacy path.
+                if get_existing_spine() is not None:
+                    await self._reply_to_c2c_text(target, extra["message_id"], route_args)
+                    return
+            response = await self.route_to_decision_hub(**route_args)
             if response:
                 # 频道及频道私信保留 botpy 的原事件回复方法。
                 if kind in {"channel", "direct"}:
@@ -285,7 +581,8 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
                     await platform._handle_message(message, "channel")
 
                 async def on_group_at_message_create(self, message):
-                    await platform._handle_message(message, "group")
+                    if self is platform._bot_client:
+                        platform._enqueue_group_message(message)
 
                 async def on_direct_message_create(self, message):
                     await platform._handle_message(message, "direct")
@@ -294,16 +591,18 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
                     await platform._handle_message(message, "c2c")
 
             http_timeout = max(10, int(self.config.get("http_timeout", 30)))
-            self._bot_client = _MiyaBotClient(
+            client = _MiyaBotClient(
                 intents=intents,
                 is_sandbox=self.sandbox,
                 timeout=http_timeout,
             )
+            self._bot_client = client
+            self._group_events_closing = False
 
             async def run_bot():
                 params = {"appid": self.appid, "secret": self.secret}
                 try:
-                    await self._bot_client.start(**params)
+                    await client.start(**params)
                 except asyncio.CancelledError:
                     pass
                 except Exception as e:
@@ -321,8 +620,9 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
                     # botpy owns an aiohttp session. A failed login also creates
                     # that session, so reconnecting without closing it produces
                     # an unclosed-client-session warning during boot.
-                    client = self._bot_client
-                    close = getattr(client, "close", None) if client is not None else None
+                    if client is self._bot_client:
+                        await self._stop_group_workers()
+                    close = getattr(client, "close", None)
                     if close is not None:
                         with contextlib.suppress(Exception):
                             await close()
@@ -339,6 +639,7 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
             return False
 
     async def _do_disconnect(self):
+        await self._stop_group_workers()
         if self._bot_task and not self._bot_task.done():
             self._bot_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

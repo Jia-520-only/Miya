@@ -384,3 +384,28 @@ async def test_bootstrap_creates_bus_before_platform_connections_only_when_enabl
     assert spine_runner.await_count == int(not disabled)
     if not disabled:
         assert miya_spine.get_existing_spine().event_history[0].payload["event"] == "platform.connected"
+
+
+@pytest.mark.asyncio
+async def test_actual_desktop_turn_does_not_schedule_spoken_side_effects_before_display(message_hub, monkeypatch):
+    from mlink.message import Message
+
+    message_hub._handle_quick_commands = AsyncMock(return_value=None)
+    message_hub._check_injection_technical = AsyncMock(return_value=(None, None))
+    message_hub._generate_response_cross_platform = AsyncMock(return_value="尚未显示的测试回复")
+    message_hub._handle_proactive_chat = AsyncMock()
+    message_hub._handle_smart_emoji = AsyncMock()
+    message_hub.emotion = SimpleNamespace(influence_response=lambda text: text, decay_coloring=Mock())
+    message_hub.memory_manager = SimpleNamespace(store_user_message=AsyncMock(), store_unified_memory=AsyncMock())
+    monkeypatch.setattr("memory.user_activity_tracker.record_activity", lambda *_: None)
+
+    message = Message("data", {
+        "platform": "desktop", "session_id": "room-a", "user_id": "test-user", "message_type": "private",
+        "message_id": "input-a", "content": "一轮单测", "_desktop_receipt_required": True,
+    }, "test")
+    assert await message_hub.process_perception_cross_platform(message) == "尚未显示的测试回复"
+    await asyncio.sleep(0)
+    message_hub.memory_manager.store_user_message.assert_awaited_once()
+    message_hub.memory_manager.store_unified_memory.assert_not_called()
+    message_hub._handle_proactive_chat.assert_not_called()
+    message_hub._handle_smart_emoji.assert_not_called()

@@ -190,6 +190,40 @@ class UnifiedPermissionEngine:
 
         return False
 
+    def primary_owner_desktop_id(self, platform: str, sender: str) -> str | None:
+        """Resolve the primary owner's local creative library for a verified adapter sender."""
+        ids = self._primary_owner_ids()
+        if not self._matches_owner(ids, platform, sender):
+            return None
+        desktop = ids.get("desktop")
+        candidates = desktop if isinstance(desktop, list) else [desktop]
+        return next((str(value) for value in candidates if type(value) in {str, int} and value), None)
+
+    def _primary_owner_ids(self) -> dict:
+        self._reload()
+        owners = self._config.get("superadmins", {})
+        if isinstance(owners, dict):
+            for owner in owners.values():
+                ids = owner.get("ids") if isinstance(owner, dict) else None
+                if isinstance(ids, dict) and any(ids.values()):
+                    return ids
+        return {}
+
+    @staticmethod
+    def _matches_owner(ids: dict, platform: str, sender: str) -> bool:
+        if not platform or not sender:
+            return False
+        matched = ids.get(platform)
+        if isinstance(matched, str):
+            return sender == matched
+        return isinstance(matched, list) and any(
+            str(value) == sender for value in matched if type(value) in {str, int}
+        )
+
+    def is_primary_owner_sender(self, platform: str, sender: str) -> bool:
+        """Match an adapter's raw sender only against the primary owner's platform binding."""
+        return self._matches_owner(self._primary_owner_ids(), platform, sender)
+
     def is_superadmin_cross_platform(self, platform: str, raw_user_id: str) -> bool:
         """跨平台超管检查 — 简化调用"""
         return self.is_superadmin(raw_user_id, platform=platform)

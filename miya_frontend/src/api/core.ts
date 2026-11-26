@@ -1,3 +1,4 @@
+import type { AppearanceExpression, AppearanceFollowChoice } from '@/types/appearance-window'
 import type { StreamChunk } from '@/utils/encoding'
 import { aiter } from 'iterator-helper'
 import { decodeStreamChunk, readerToMessageStream } from '@/utils/encoding'
@@ -28,7 +29,66 @@ export interface SessionInfo {
   message_count?: number
 }
 
+export interface RecollectionMessage {
+  position?: number
+  role: 'user' | 'assistant'
+  content: string
+  sender?: string
+  timestamp?: string
+  sourceMessageId?: string
+  audioPath?: string
+  audioSource?: 'original' | 'synthesized'
+}
+
+export interface Recollection {
+  id: string
+  title: string
+  sessionId: string
+  createdAt: string
+  updatedAt: string
+  messageCount?: number
+  firstMessageAt?: string
+  lastMessageAt?: string
+  hasIllustration?: boolean
+  messages?: RecollectionMessage[]
+}
+
+export interface CompanionInvitationReply {
+  sessionId: string
+  replyId: string
+}
+
 export class CoreApiClient extends ApiClient {
+  // ── 屏幕陪看 ──
+  async startScreenCompanion(options: { proactive?: boolean, invitation?: CompanionInvitationReply } = {}): Promise<{ sessionId: string }> {
+    return this.instance.post('/api/screen/companion', options)
+  }
+
+  async declineScreenCompanion(invitation: CompanionInvitationReply): Promise<void> {
+    await this.instance.post('/api/screen/companion/invitation/decline', invitation, { timeout: 5000 })
+  }
+
+  async sendScreenCompanionFrame(sessionId: string, imageData: string): Promise<{
+    status: string
+    message?: string
+    captions: string[]
+    reaction?: string
+    deliveryId?: string
+  }> {
+    return this.instance.post(`/api/screen/companion/${encodeURIComponent(sessionId)}/frame`, { imageData })
+  }
+
+  async askScreenCompanion(sessionId: string, imageData: string, question = ''): Promise<{ message: string, kind: string, deliveryId?: string }> {
+    return this.instance.post(`/api/screen/companion/${encodeURIComponent(sessionId)}/ask`, {
+      imageData,
+      question,
+    })
+  }
+
+  async endScreenCompanion(sessionId: string): Promise<void> {
+    await this.instance.delete(`/api/screen/companion/${encodeURIComponent(sessionId)}`)
+  }
+
   // ── 系统 ──
   async health(): Promise<{ status: string }> {
     return this.instance.get('/health')
@@ -45,12 +105,24 @@ export class CoreApiClient extends ApiClient {
     platform?: string
     user_id?: string
     usg_id?: string
+    screen_companion_session_id?: string | null
+    can_choose_companion_window?: boolean
+    can_offer_miya_picture?: boolean
+    can_draw_miya_picture?: boolean
+    appearance_expressions?: AppearanceExpression[]
+    await_display_receipt?: boolean
+    input_id?: string
+    image_data?: string
   }): Promise<any> {
     return this.instance.post('/api/chat/send', data, {
       transformResponse: [(d: string) => d],  // 跳过 axios JSON 解析
     }).then((raw: any) => {
       try { return JSON.parse(raw) } catch { return raw }
     })
+  }
+
+  async confirmDesktopDisplay(sessionId: string, replyId: string): Promise<{ appearanceExpression?: AppearanceFollowChoice }> {
+    return this.instance.post('/api/chat/displayed', { sessionId, replyId }, { timeout: 5000 })
   }
 
   async chatStream(data: {
@@ -80,7 +152,9 @@ export class CoreApiClient extends ApiClient {
   }
 
   async getSession(sessionId: string): Promise<any> {
-    return this.instance.get(`/api/chat/get_session?session_id=${sessionId}`)
+    const response: any = await this.instance.get('/api/chat/get_session', { params: { session_id: sessionId } })
+    const data = response?.data ?? response ?? {}
+    return { ...data, messages: data.messages ?? data.history ?? [] }
   }
 
   async newSession(): Promise<{ id: string }> {
@@ -96,6 +170,74 @@ export class CoreApiClient extends ApiClient {
       session_id: sessionId,
       display_name: name,
     })
+  }
+
+  async listRecollections(): Promise<Recollection[]> {
+    const result = await this.instance.get('/api/recollections') as { recollections?: any[] }
+    return (result.recollections ?? []).map((item: any) => this.normalizeRecollection(item))
+  }
+
+  async createRecollection(data: { title: string, sessionId: string, messages: RecollectionMessage[] }): Promise<Recollection> {
+    const result = await this.instance.post('/api/recollections', {
+      title: data.title,
+      session_id: data.sessionId,
+      messages: data.messages.map(message => ({
+        role: message.role,
+        content: message.content,
+        sender: message.sender,
+        timestamp: message.timestamp,
+        source_message_id: message.sourceMessageId,
+      })),
+    })
+    return this.normalizeRecollection(result)
+  }
+
+  async getRecollection(id: string): Promise<Recollection> {
+    return this.normalizeRecollection(await this.instance.get(`/api/recollections/${encodeURIComponent(id)}`))
+  }
+
+  async deleteRecollection(id: string): Promise<void> {
+    await this.instance.delete(`/api/recollections/${encodeURIComponent(id)}`)
+  }
+
+  async getRecollectionIllustration(id: string, signal: AbortSignal): Promise<Blob> {
+    return this.instance.get(`/api/recollections/${encodeURIComponent(id)}/illustration`, {
+      responseType: 'blob', transformResponse: [], signal,
+    })
+  }
+
+  async setRecollectionIllustration(id: string, file: File): Promise<void> {
+    await this.instance.put(`/api/recollections/${encodeURIComponent(id)}/illustration`, file, {
+      headers: { 'Content-Type': file.type },
+    })
+  }
+
+  async removeRecollectionIllustration(id: string): Promise<void> {
+    await this.instance.delete(`/api/recollections/${encodeURIComponent(id)}/illustration`)
+  }
+
+  private normalizeRecollection(item: any): Recollection {
+    return {
+      id: String(item?.id ?? ''),
+      title: String(item?.title ?? ''),
+      sessionId: String(item?.session_id ?? item?.sessionId ?? ''),
+      createdAt: String(item?.created_at ?? item?.createdAt ?? ''),
+      updatedAt: String(item?.updated_at ?? item?.updatedAt ?? ''),
+      messageCount: item?.message_count ?? item?.messageCount,
+      firstMessageAt: item?.first_message_at ?? item?.firstMessageAt,
+      lastMessageAt: item?.last_message_at ?? item?.lastMessageAt,
+      hasIllustration: item?.has_illustration ?? item?.hasIllustration,
+      messages: Array.isArray(item?.messages) ? item.messages.map((message: any) => ({
+        position: message?.position,
+        role: message?.role === 'assistant' ? 'assistant' : 'user',
+        content: String(message?.content ?? ''),
+        sender: message?.sender,
+        timestamp: message?.timestamp,
+        sourceMessageId: message?.source_message_id ?? message?.sourceMessageId,
+        audioPath: message?.audio_path ?? message?.audioPath,
+        audioSource: message?.audio_source ?? message?.audioSource,
+      })) : undefined,
+    }
   }
 
   // ── 记忆 ──

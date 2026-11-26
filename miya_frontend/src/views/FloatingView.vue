@@ -626,10 +626,12 @@ useEventListener('keydown', (e: KeyboardEvent) => {
 })
 
 // 监听新消息到达时的自动滚动和高度调整
-useEventListener('token', () => {
+function scrollAndFit() {
   scrollToBottom()
   requestFitHeight()
-})
+}
+useEventListener('token', scrollAndFit)
+useEventListener('miya-chat-rendered', scrollAndFit)
 </script>
 
 <template>
@@ -881,10 +883,11 @@ useEventListener('token', () => {
     >
       <div ref="messageContentRef" class="p-3 grid gap-3 overflow-x-hidden">
         <MessageItem
-          v-for="item, index in MESSAGES" :key="index"
+          v-for="item, index in MESSAGES" :key="item.messageId || index"
           :role="item.role" :content="item.content"
           :reasoning="item.reasoning" :sender="item.sender"
           :generating="item.generating" :status="item.status"
+          :desktop-receipt="item.desktopReceipt"
           :soul-data="item.soulData"
           :class="(item.generating && index === MESSAGES.length - 1) || 'border-b border-white/6'"
         />

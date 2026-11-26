@@ -1,8 +1,9 @@
 export interface ArtProviderInfo {
   name: string
-  display_name: string
+  displayName: string
   description: string
   enabled: boolean
+  model?: string
   available?: boolean
 }
 
@@ -15,27 +16,44 @@ export interface ArtImageEntry {
   prompt: string
   width: number
   height: number
-  created_at: string
+  createdAt: string
   metadata?: Record<string, any>
 }
 
 export interface ArtGenerateResult {
   success: boolean
-  task_id: string
+  taskId: string
   provider: string
   model: string
   prompt: string
-  image_count: number
+  imageCount: number
   images: ArtImageEntry[]
   seed?: number
   width: number
   height: number
-  generation_time: number
+  generationTime: number
   error?: string
 }
 
 export interface ArtStats {
-  total_images: number
-  total_size_bytes: number
-  total_size_mb: number
+  totalImages: number
+  totalSizeBytes: number
+  totalSizeMb: number
+}
+
+export type ArtReferenceRole = 'reference_image' | 'style_reference' | 'scene_reference' | 'pose_reference'
+
+export interface ArtGenerateParams {
+  prompt: string
+  provider?: string
+  negativePrompt?: string
+  width?: number
+  height?: number
+  steps?: number
+  cfgScale?: number
+  seed?: number | null
+  numImages?: number
+  style?: string
+  references?: { role: ArtReferenceRole, imageData: string }[]
+  confirmReferenceUpload?: boolean
 }

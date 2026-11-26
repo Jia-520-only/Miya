@@ -1214,11 +1214,21 @@ class ModelCollaborationEngine:
 
     def _create_client(self, model_config: ModelConfig, factory=None, tools=None, context=None):
         # 【优化】使用缓存避免重复创建 HTTP 连接
+        from core.miya_appearance_intent import FOLLOW_TOOL
+        from core.miya_picture_intent import PICTURE_TOOL
+        from core.screen_companion_intent import INVITATION_TOOL
+
+        # Turn-local capabilities are passed explicitly to _call_client, never
+        # cached as defaults that another user/analysis phase could inherit.
+        scoped_tools = {INVITATION_TOOL, PICTURE_TOOL, FOLLOW_TOOL}
+        registry_tools = [tool for tool in (tools or []) if tool.get("function", {}).get("name") not in scoped_tools]
         cache_key = f"{model_config.provider}:{model_config.name}:{model_config.base_url}"
         if cache_key in self._client_cache:
             client = self._client_cache[cache_key]
-            if tools:
-                client.set_tool_registry(lambda tools=tools: tools)
+            if hasattr(client, "set_tool_context"):
+                client.set_tool_context(context or {})
+            if registry_tools:
+                client.set_tool_registry(lambda: registry_tools)
             return client
 
         kwargs = dict(
@@ -1241,8 +1251,8 @@ class ModelCollaborationEngine:
 
         if client:
             self._client_cache[cache_key] = client
-            if tools:
-                client.set_tool_registry(lambda tools=tools: tools)
+            if registry_tools:
+                client.set_tool_registry(lambda: registry_tools)
 
         return client
 

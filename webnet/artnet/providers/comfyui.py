@@ -52,7 +52,7 @@ class ComfyUIProvider(ArtProvider):
         **kwargs,
     ) -> ArtGenerationResult:
         task_id = self.create_task_id()
-        self._log_progress(task_id, f"开始生成 (ComfyUI): {prompt[:50]}...")
+        self._log_progress(task_id, "开始生成 (ComfyUI)")
 
         t_start = asyncio.get_event_loop().time()
 
@@ -85,7 +85,13 @@ class ComfyUIProvider(ArtProvider):
                         if history_resp.status_code != 200:
                             continue
                         history = history_resp.json()
-                        outputs = history.get(prompt_id, {}).get("outputs", {})
+                        entry = history.get(prompt_id, {})
+                        status = entry.get("status", {})
+                        if status.get("status_str") == "error":
+                            raise RuntimeError("ComfyUI 工作流执行失败")
+                        if not status.get("completed") or status.get("status_str") != "success":
+                            continue
+                        outputs = entry.get("outputs", {})
                         if not outputs:
                             continue
 
@@ -116,6 +122,7 @@ class ComfyUIProvider(ArtProvider):
                 width=width,
                 height=height,
                 generation_time=generation_time,
+                metadata={"comfy_prompt_id": prompt_id},
             )
 
         except Exception as e:

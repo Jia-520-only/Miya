@@ -60,7 +60,10 @@ export class ApiClient {
       && !isExpectedHealthNetworkError
       && !isExpectedBootstrapConfigNetworkError
     ) {
-      console.error('API Error:', error)
+      if (url === '/api/art/generate-with-references')
+        console.error('Art generation request failed:', status ?? error.code)
+      else
+        console.error('API Error:', error)
     }
     return Promise.reject(error)
   }

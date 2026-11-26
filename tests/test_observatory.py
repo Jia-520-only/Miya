@@ -243,7 +243,11 @@ def test_rest_and_event_stream_deliver_the_same_snapshot(tmp_path, monkeypatch):
     service = make_service(tmp_path)
     monkeypatch.setattr(core.observatory, "get_observatory", lambda _: service)
     api = MiyaAPI()
-    endpoints = {route.path: route.endpoint for route in api.router.routes}
+    endpoints = {
+        route.path: route.endpoint
+        for route in api.router.routes
+        if hasattr(route, "path") and hasattr(route, "endpoint")
+    }
 
     async def read():
         rest = await endpoints["/api/observatory/snapshot"]()

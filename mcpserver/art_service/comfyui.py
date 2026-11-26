@@ -12,6 +12,13 @@ import httpx
 
 from core.path_resolver import get_config_dir, get_data_dir
 from .comfy_workflows import MEDIA_EXTENSIONS, inspect_workflow, relative_media_path, search_workflows, submit_workflow
+from .miya_creator import (
+    MIYA_CREATIVE_MODES,
+    build_miya_negative_prompt,
+    build_miya_prompt,
+    creative_metadata,
+)
+from .miya_reference import REFERENCE_OPTIONS, configure_reference_graph, inspect_reference_output, reference_metadata
 
 
 WORKFLOWS = {
@@ -48,7 +55,64 @@ WORKFLOWS = {
             **{f"audio_{i}": ("3", f"audio_{i}") for i in range(1, 4)},
         },
     },
+    "miya_free": {
+        "description": "弥娅自由创作：本地身份锚点提示词模式，可自由选择状态、姿势、场景和生活化穿搭；当前不上传参考图。",
+        "family": "Miya 自主创作 · Illustrious XL",
+        "base_workflow": "image",
+        "parameters": {
+            "prompt": ("6", "text"),
+            "negative_prompt": ("7", "text"),
+            "width": ("5", "width"),
+            "height": ("5", "height"),
+            "num_images": ("5", "batch_size"),
+            "seed": ("3", "seed"),
+            "steps": ("3", "steps"),
+            "cfg": ("3", "cfg"),
+            "checkpoint": ("4", "ckpt_name"),
+        },
+        "creative_parameters": {
+            "state": "弥娅当前的情绪或状态",
+            "scene": "生活场景和正在做的事",
+            "outfit": "符合天气、活动和身份的穿搭",
+            "lighting": "光线或时间，可留空",
+            "style_mode": "default / life / special",
+            "origin_pattern": "是否让原初纹显现",
+        },
+    },
+    "miya_reference": {
+        "description": "弥娅参考图创作：本机 Qwen Image 2.1。可更换人物主图，按需添加辅助人物图、画风图、场景图或姿势图，不上传云端。",
+        "family": "Miya 参考图创作 · Qwen Image 2.1",
+        "parameters": {
+            "prompt": ("6", "prompt"),
+            "negative_prompt": ("6", "negative_prompt"),
+            "width": ("7", "width"),
+            "height": ("7", "height"),
+            "num_images": ("7", "batch_size"),
+            "seed": ("8", "seed"),
+            "steps": ("8", "steps"),
+            "cfg": ("8", "cfg"),
+            "reference_image": ("5", "image"),
+            "resolution": ("6", "resolution"),
+            "checkpoint": ("1", "unet_name"),
+            "clip": ("3", "clip_name"),
+            "vae": ("4", "vae_name"),
+        },
+        "creative_parameters": {
+            "state": "弥娅当前的情绪或状态",
+            "scene": "生活场景和正在做的事",
+            "outfit": "符合天气、活动和身份的穿搭",
+            "lighting": "光线或时间，可留空",
+            "style_mode": "default / life / special",
+            "origin_pattern": "是否让原初纹显现",
+        },
+    },
 }
+
+
+def _base_workflow_name(name):
+    return WORKFLOWS[name].get("base_workflow", name)
+
+
 class ComfyUIWorkshop:
     def __init__(self, config_dir=None, data_dir=None):
         self.config_dir = Path(config_dir) if config_dir is not None else get_config_dir() / "artnet"
@@ -79,12 +143,52 @@ class ComfyUIWorkshop:
 
     def _workflow(self, name):
         if name not in WORKFLOWS:
-            raise ValueError("workflow 请选择 image 或 video")
-        return json.loads((self.config_dir / "comfyui_workflows" / f"{name}.json").read_text(encoding="utf-8"))
+            raise ValueError("workflow 请选择 image、video、miya_free 或 miya_reference")
+        base_name = _base_workflow_name(name)
+        return json.loads((self.config_dir / "comfyui_workflows" / f"{base_name}.json").read_text(encoding="utf-8"))
 
     def build_prompt(self, name, prompt, parameters):
         graph = self._workflow(name)
         bindings = WORKFLOWS[name]["parameters"]
+        parameters = dict(parameters)
+        reference_options = (
+            {key: parameters.pop(key) for key in REFERENCE_OPTIONS if key in parameters}
+            if name == "miya_reference"
+            else {}
+        )
+        if name in ("miya_free", "miya_reference"):
+            creative_values = {
+                key: parameters.pop(key, "")
+                for key in WORKFLOWS[name]["creative_parameters"]
+            }
+            requested_prompt = prompt or parameters.get("prompt", "")
+            if not any(
+                str(value or "").strip()
+                for value in (
+                    requested_prompt,
+                    creative_values["state"],
+                    creative_values["scene"],
+                    creative_values["outfit"],
+                    creative_values["lighting"],
+                )
+            ):
+                raise ValueError("弥娅自由创作至少需要提供状态、场景、穿搭、光线或画面描述")
+            extra_negative = parameters.get("negative_prompt", "")
+            prompt = build_miya_prompt(
+                requested_prompt,
+                state=creative_values["state"],
+                scene=creative_values["scene"],
+                outfit=creative_values["outfit"],
+                lighting=creative_values["lighting"],
+                style_mode=creative_values["style_mode"] or "default",
+                origin_pattern=creative_values["origin_pattern"] is True,
+                config_dir=self.config_dir,
+            )
+            parameters["negative_prompt"] = build_miya_negative_prompt(extra_negative, self.config_dir)
+            output_node = "9" if name == "miya_free" else "10"
+            graph[output_node]["inputs"]["filename_prefix"] = (
+                "Miya/creative/free_pose" if name == "miya_free" else "Miya/creative/reference_pose"
+            )
         values = {"seed": secrets.randbits(63), **parameters}
         if prompt:
             values["prompt"] = prompt
@@ -104,9 +208,19 @@ class ComfyUIWorkshop:
                 valid = isinstance(value, str)
             if not valid:
                 raise ValueError(f"参数 {key} 类型应为 {type(default).__name__}")
-            if key in ("first_frame", "last_frame") or key.startswith(("image_", "video_", "audio_")):
+            if (
+                key in ("first_frame", "last_frame", "reference_image")
+                or key.startswith(("image_", "video_", "audio_"))
+            ):
                 value = relative_media_path(value) if value != "__none__" else value
             graph[node]["inputs"][field] = value
+        if name == "miya_reference":
+            configure_reference_graph(graph, reference_options)
+            if "resolution" not in parameters:
+                size = max(graph["7"]["inputs"]["width"], graph["7"]["inputs"]["height"])
+                graph["6"]["inputs"]["resolution"] = max(512, min(2048, ((size + 31) // 32) * 32))
+            elif not 512 <= parameters["resolution"] <= 2048 or parameters["resolution"] % 32:
+                raise ValueError("resolution 应为 512–2048 之间的 32 的倍数")
         prompt_node, prompt_field = bindings["prompt"]
         if not graph[prompt_node]["inputs"][prompt_field].strip():
             raise ValueError("请提供 prompt")
@@ -191,9 +305,47 @@ class ComfyUIWorkshop:
                         key: graph[node]["inputs"][field]
                         for key, (node, field) in WORKFLOWS[name]["parameters"].items()
                     },
+                    **(
+                        {"creative_parameters": WORKFLOWS[name]["creative_parameters"]}
+                        if name in ("miya_free", "miya_reference")
+                        else {}
+                    ),
+                    **({"reference_options": REFERENCE_OPTIONS} if name == "miya_reference" else {}),
                 }
             if action == "assist_prompt":
+                if name == "miya_reference":
+                    graph = self.build_prompt(name, str(call.get("prompt") or ""), parameters)
+                    return {
+                        "status": "success",
+                        "workflow": name,
+                        "prompt": graph["6"]["inputs"]["prompt"],
+                        "negative_prompt": graph["6"]["inputs"]["negative_prompt"],
+                        **creative_metadata("reference_pose"),
+                        **reference_metadata(graph, parameters),
+                    }
                 self._workflow(name)
+                if name == "miya_free":
+                    creative = WORKFLOWS[name]["creative_parameters"]
+                    return {
+                        "status": "success",
+                        "workflow": name,
+                        "prompt": build_miya_prompt(
+                            str(call.get("prompt") or ""),
+                            state=parameters.get("state", ""),
+                            scene=parameters.get("scene", ""),
+                            outfit=parameters.get("outfit", ""),
+                            lighting=parameters.get("lighting", ""),
+                            style_mode=parameters.get("style_mode", "default"),
+                            origin_pattern=parameters.get("origin_pattern") is True,
+                            config_dir=self.config_dir,
+                        ),
+                        "negative_prompt": build_miya_negative_prompt(
+                            parameters.get("negative_prompt", ""), self.config_dir
+                        ),
+                        "reference_uploaded": False,
+                        "reference_policy": MIYA_CREATIVE_MODES["free_pose"]["reference_policy"],
+                        "creative_parameters": creative,
+                    }
                 return await self._json(
                     client,
                     "POST",
@@ -250,7 +402,22 @@ class ComfyUIWorkshop:
                 task_dir.mkdir(parents=True, exist_ok=True)
                 (task_dir / "task.json").write_text(
                     json.dumps(
-                        {"workflow": name, "base_url": self.base_url, "prompt_id": prompt_id}, ensure_ascii=False
+                        {
+                            "workflow": name,
+                            "base_url": self.base_url,
+                            "prompt_id": prompt_id,
+                            **(
+                                creative_metadata("free_pose" if name == "miya_free" else "reference_pose")
+                                if name in ("miya_free", "miya_reference")
+                                else {}
+                            ),
+                            **(
+                                reference_metadata(graph, parameters)
+                                if name == "miya_reference"
+                                else {}
+                            ),
+                        },
+                        ensure_ascii=False,
                     ),
                     encoding="utf-8",
                 )
@@ -338,10 +505,43 @@ class ComfyUIWorkshop:
                     )
         if not files:
             return {"status": "error", "prompt_id": prompt_id, "error": "任务已结束，但没有可交付的图片/视频/音频文件"}
+        if task["workflow"] == "miya_reference":
+            checks = await asyncio.gather(*(
+                asyncio.to_thread(inspect_reference_output, item["local_path"], task.get("allow_transparency") is True)
+                for item in files
+            ))
+            issues = [
+                {"local_path": item["local_path"], **check}
+                for item, check in zip(files, checks, strict=True)
+                if check is not None
+            ]
+            if issues:
+                return {
+                    "status": "needs_review",
+                    "prompt_id": prompt_id,
+                    "workflow": task["workflow"],
+                    "quality_issues": issues,
+                    "review_paths": [item["local_path"] for item in files],
+                    "message": "候选图有透明缺口或 PNG 解码异常，已保留供检查；不要当作成图发送或自动重新提交。",
+                }
         return {
             "status": "success",
             "prompt_id": prompt_id,
             "workflow": task["workflow"],
+            **(
+                {
+                    "creative": {
+                        key: task[key]
+                        for key in (
+                            "mode", "mode_label", "reference_policy", "reference_uploaded",
+                            "reference_asset", "reference_assets", "allow_transparency",
+                        )
+                        if key in task
+                    }
+                }
+                if task.get("mode")
+                else {}
+            ),
             "files": files,
             "local_paths": [item["local_path"] for item in files],
             "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。",

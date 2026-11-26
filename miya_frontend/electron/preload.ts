@@ -1,4 +1,41 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AppearanceWindowAPI, AppearanceWindowState } from '../src/types/appearance-window'
+
+const appearanceWindow: AppearanceWindowAPI = {
+  getState: () => ipcRenderer.invoke('appearance-window:getState'),
+  reportPresentation: (id, observation) => ipcRenderer.invoke('appearance-window:reportPresentation', id, observation),
+  setVisible: visible => ipcRenderer.invoke('appearance-window:setVisible', visible),
+  setMode: mode => ipcRenderer.invoke('appearance-window:setMode', mode),
+  setAlwaysOnTop: enabled => ipcRenderer.invoke('appearance-window:setAlwaysOnTop', enabled),
+  setStyle: patch => ipcRenderer.invoke('appearance-window:setStyle', patch),
+  setSize: patch => ipcRenderer.invoke('appearance-window:setSize', patch),
+  resetLayout: () => ipcRenderer.invoke('appearance-window:resetLayout'),
+  centerWindow: () => ipcRenderer.invoke('appearance-window:centerWindow'),
+  showTemporary: id => ipcRenderer.invoke('appearance-window:showTemporary', id),
+  showAuthorized: grantId => ipcRenderer.invoke('appearance-window:showAuthorized', grantId),
+  clearTemporary: () => ipcRenderer.invoke('appearance-window:clearTemporary'),
+  addMedia: () => ipcRenderer.invoke('appearance-window:addMedia'),
+  selectMedia: id => ipcRenderer.invoke('appearance-window:selectMedia', id),
+  setVariant: (baseId, expression, id) => ipcRenderer.invoke('appearance-window:setVariant', baseId, expression, id),
+  previewExpression: expression => ipcRenderer.invoke('appearance-window:previewExpression', expression),
+  setFollowMiya: enabled => ipcRenderer.invoke('appearance-window:setFollowMiya', enabled),
+  setFollowPictures: enabled => ipcRenderer.invoke('appearance-window:setFollowPictures', enabled),
+  setFollowExternal: enabled => ipcRenderer.invoke('appearance-window:setFollowExternal', enabled),
+  setManagedByMiya: enabled => ipcRenderer.invoke('appearance-window:setManagedByMiya', enabled),
+  preparePictureFollow: () => ipcRenderer.invoke('appearance-window:preparePictureFollow'),
+  applyPictureFollow: (ticket, scope) => ipcRenderer.invoke('appearance-window:applyPictureFollow', ticket, scope),
+  cancelPictureFollow: () => ipcRenderer.invoke('appearance-window:cancelPictureFollow'),
+  prepareFollow: () => ipcRenderer.invoke('appearance-window:prepareFollow'),
+  applyFollow: (ticket, expression) => ipcRenderer.invoke('appearance-window:applyFollow', ticket, expression),
+  endFollowContext: () => ipcRenderer.invoke('appearance-window:endFollowContext'),
+  removeMedia: id => ipcRenderer.invoke('appearance-window:removeMedia', id),
+  onChange: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: AppearanceWindowState) => listener(state)
+    ipcRenderer.on('appearance-window:changed', handler)
+    return () => ipcRenderer.removeListener('appearance-window:changed', handler)
+  },
+}
+contextBridge.exposeInMainWorld('appearanceWindow', appearanceWindow)
 
 function detectPlatform(): 'darwin' | 'win32' | 'linux' | 'unknown' {
   const uaDataPlatform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
@@ -33,6 +70,11 @@ const electronAPI = {
   showContextMenu: () => ipcRenderer.send('context-menu:show'),
 
   // Window state events
+  onHidden: (callback: () => void) => {
+    const handler = () => callback()
+    ipcRenderer.on('window:hidden', handler)
+    return () => ipcRenderer.removeListener('window:hidden', handler)
+  },
   onMaximized: (callback: (maximized: boolean) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => callback(maximized)
     ipcRenderer.on('window:maximized', handler)
@@ -80,6 +122,9 @@ const electronAPI = {
 
   // 窗口截屏功能
   capture: {
+    listWindows: () => ipcRenderer.invoke('capture:listWindows') as Promise<
+      Array<{ id: string, name: string }> | { permission: string }
+    >,
     getSources: () => ipcRenderer.invoke('capture:getSources') as Promise<
       | { permission: string }
       | Array<{ id: string, name: string, thumbnail: string, appIcon: string | null }>

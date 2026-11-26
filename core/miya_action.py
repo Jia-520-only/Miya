@@ -79,9 +79,11 @@ class ActionFeedback:
         self.started_at = time.monotonic()
         self.result = {"status": "completed", "success": None}
 
-    def publish(self, event_type: str) -> None:
+    def publish(self, event_type: str, *, claim: bool = False) -> bool:
         if self.spine is None:
-            return
+            if claim:
+                raise RuntimeError("A delivery claim requires an active spine")
+            return False
         try:
             payload = {
                 "action": self.action, "action_id": self.action_id,
@@ -92,18 +94,31 @@ class ActionFeedback:
                     **self.result,
                     "duration_ms": round((time.monotonic() - self.started_at) * 1000, 3),
                 }
-            self.spine.emit_event(MiyaEvent(
+            event = MiyaEvent(
                 event_type, source=self.context["platform"] or self.kind, actor="miya",
                 correlation_id=self.correlation_id, payload=payload, importance=0.7,
-            ))
+            )
+            if claim:
+                event.event_id = f"claim:{self.action_id}"
+                return self.spine.emit_event(event, claim=True) is not None
+            self.spine.emit_event(event)
+            return True
         except Exception as exc:
+            if claim:
+                raise
             logger.warning("行动反馈记录失败 action=%s: %s", self.action, exc)
+            return False
 
 
 @asynccontextmanager
-async def track_action(action: str, context: dict, *, kind: str, action_id: str = ""):
+async def track_action(action: str, context: dict, *, kind: str, action_id: str = "", claim_once: bool = False):
+    if claim_once and not action_id:
+        raise ValueError("A delivery claim requires a stable action_id")
     feedback = ActionFeedback(action, context, kind, action_id)
-    feedback.publish(LifeEventType.ACTION_STARTED)
+    started = feedback.publish(LifeEventType.ACTION_STARTED, claim=claim_once)
+    if claim_once and not started:
+        yield None
+        return
     try:
         yield feedback
     except asyncio.CancelledError:

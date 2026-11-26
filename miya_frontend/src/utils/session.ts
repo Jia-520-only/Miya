@@ -16,11 +16,39 @@ export interface Message {
   platform?: string
   platformName?: string
   messageId?: string
+  desktopReceipt?: DesktopDisplayReceipt
+  companionInvitation?: { expiresAt: number, dismissed?: boolean }
+  pictureOffer?: PictureOffer
+  localOnly?: boolean
   direction?: 'in' | 'out'
   replyToMessageId?: string
   timestamp?: string
   toolEvents?: ToolEvent[]
   soulData?: SoulData
+}
+
+export interface PictureOffer {
+  id: string
+  prompt: string
+  userId: string
+  state: 'offered' | 'drawing' | 'ready' | 'error' | 'needs_review'
+  message?: string
+  dismissed?: boolean
+}
+
+export interface DesktopDisplayReceipt {
+  sessionId: string
+  replyId: string
+  state: 'pending' | 'confirming' | 'displayed' | 'unconfirmed'
+}
+
+function replayableMessage(message: Message) {
+  return !message.generating && !message.localOnly
+    && (!message.desktopReceipt || message.desktopReceipt.state === 'displayed')
+}
+
+function snapshotMessages(messages: Message[]) {
+  return messages.filter(replayableMessage).slice(-200).map(({ desktopReceipt, companionInvitation, pictureOffer, ...message }) => message)
 }
 
 export interface SoulData {
@@ -61,7 +89,7 @@ export const tabs = ref<ChatTab[]>(
 
 // 监听保存
 watch(tabs, (t) => {
-  try { localStorage.setItem('miya-chat-tabs', JSON.stringify(t)) } catch {}
+  try { localStorage.setItem('miya-chat-tabs', JSON.stringify(t.map(tab => ({ ...tab, messages: snapshotMessages(tab.messages) })))) } catch {}
 }, { deep: true })
 
 // 全局最新情绪（跨组件共享）
@@ -83,11 +111,7 @@ export function appendDefaultMessage(message: Message) {
 }
 
 export async function reloadCurrentSessionMessages() {
-  if (!CURRENT_SESSION_ID.value)
-    return
-  const detail = await API.getSession(CURRENT_SESSION_ID.value)
-  MESSAGES.value = normalizeMessages(detail.messages)
-  syncDefaultMessages()
+  await loadCurrentSession()
 }
 
 function normalizeToolEvent(input: any): ToolEvent | null {
@@ -240,66 +264,14 @@ function normalizeMessage(input: any, assistantName?: string): Message | null {
   }
 }
 
-function mergeAssistantMessages(base: Message, extra: Message) {
-  if (extra.content) {
-    base.content = base.content
-      ? `${base.content}\n\n${extra.content}`.trim()
-      : extra.content
-  }
-  if (extra.reasoning) {
-    base.reasoning = base.reasoning
-      ? `${base.reasoning}\n\n${extra.reasoning}`.trim()
-      : extra.reasoning
-  }
-  if (extra.toolEvents?.length) {
-    base.toolEvents = [...(base.toolEvents || []), ...extra.toolEvents]
-  }
-  if (!base.status && extra.status)
-    base.status = extra.status
-  if (!base.sender && extra.sender)
-    base.sender = extra.sender
-  if (!base.platform && extra.platform)
-    base.platform = extra.platform
-  if (!base.platformName && extra.platformName)
-    base.platformName = extra.platformName
-  if (!base.messageId && extra.messageId)
-    base.messageId = extra.messageId
-  if (!base.direction && extra.direction)
-    base.direction = extra.direction
-  if (!base.timestamp && extra.timestamp)
-    base.timestamp = extra.timestamp
-  if (extra.soulData) {
-    const soul = base.soulData || {}
-    if (!soul.emotions?.length && extra.soulData.emotions?.length)
-      soul.emotions = extra.soulData.emotions
-    if (!soul.innerThought && extra.soulData.innerThought)
-      soul.innerThought = extra.soulData.innerThought
-    if (!soul.attribution && extra.soulData.attribution)
-      soul.attribution = extra.soulData.attribution
-    if (!soul.reflection && extra.soulData.reflection)
-      soul.reflection = extra.soulData.reflection
-    if (!soul.thinking && extra.soulData.thinking)
-      soul.thinking = extra.soulData.thinking
-    base.soulData = soul
-  }
-  base.generating = base.generating || extra.generating
-}
-
 export function normalizeMessages(messages: unknown, assistantName?: string): Message[] {
-  if (!Array.isArray(messages))
-    return []
-
+  if (!Array.isArray(messages)) return []
+  const seen = new Set<string>()
   const normalized: Message[] = []
   for (const item of messages) {
     const message = normalizeMessage(item, assistantName)
-    if (!message)
-      continue
-
-    const previous = normalized[normalized.length - 1]
-    if (message.role === 'assistant' && previous?.role === 'assistant') {
-      mergeAssistantMessages(previous, message)
-      continue
-    }
+    if (!message || (message.messageId && seen.has(message.messageId))) continue
+    if (message.messageId) seen.add(message.messageId)
     normalized.push(message)
   }
   return normalized
@@ -308,42 +280,32 @@ export function normalizeMessages(messages: unknown, assistantName?: string): Me
 // ── 默认 tab 会话管理 ──
 
 export const CURRENT_SESSION_ID = useStorage<string | null>('miya-session', null)
-// 从 localStorage 恢复消息（优先 miya-messages，fallback 到 miya-chat-tabs）
+// The stored snapshot carries its conversation ID in the same write.
+// Older array snapshots are still readable on the first run after upgrade.
 function loadSavedMessages(): Message[] {
-  const tryLoad = (key: string, path?: (data: any) => any): Message[] | null => {
-    try {
-      const saved = localStorage.getItem(key)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        const arr = path ? path(parsed) : parsed
-        if (Array.isArray(arr) && arr.length > 0)
-          return arr as Message[]
-      }
+  try {
+    const stored = localStorage.getItem('miya-messages')
+    if (stored !== null) {
+      const saved = JSON.parse(stored)
+      if (Array.isArray(saved)) return saved.filter(replayableMessage)
+      const sessionId = CURRENT_SESSION_ID.value || 'default'
+      return saved?.sessionId === sessionId && Array.isArray(saved.messages)
+        ? saved.messages.filter(replayableMessage) : []
     }
-    catch (e) {
-      console.warn(`[MIYA] 无法从 localStorage 加载 ${key}:`, e)
-    }
-    return null
+    const legacy = JSON.parse(localStorage.getItem('miya-chat-tabs') || 'null')?.[0]?.messages
+    if (Array.isArray(legacy)) return legacy.filter(replayableMessage)
   }
-
-  const primary = tryLoad('miya-messages')
-  if (primary)
-    return primary
-
-  const fallback = tryLoad('miya-chat-tabs', (data) => data?.[0]?.messages)
-  if (fallback) {
-    console.warn('[MIYA] miya-messages 为空，已从 tabs 恢复消息')
-    return fallback
+  catch (error) {
+    console.warn('[MIYA] 无法读取本地聊天快照:', error)
   }
-
   return []
 }
 export const MESSAGES = ref<Message[]>(loadSavedMessages())
 
 export function saveMessages() {
   try {
-    const toSave = MESSAGES.value.slice(-200)
-    localStorage.setItem('miya-messages', JSON.stringify(toSave))
+    const toSave = snapshotMessages(MESSAGES.value)
+    localStorage.setItem('miya-messages', JSON.stringify({ sessionId: CURRENT_SESSION_ID.value || 'default', messages: toSave }))
   } catch (e) {
     console.warn('[MIYA] 保存消息到 localStorage 失败:', e)
   }
@@ -357,26 +319,50 @@ function syncDefaultMessages() {
   tabs.value[0]!.messages = MESSAGES.value
 }
 
+// Keep in-flight replies bound to their original view while switching chats.
+// Only acknowledged messages are serialized; unshown drafts are process-local.
+const inactiveChats = new Map<string, Message[]>()
+let historyLoad = 0
+
+function swapSession(id: string) {
+  const previous = CURRENT_SESSION_ID.value || 'default'
+  if (previous === id) return
+  inactiveChats.set(previous, MESSAGES.value)
+  // Bound the renderer cache. A pending reply may still finish in its own
+  // array; eviction never redirects it to a different chat.
+  if (inactiveChats.size > 30) inactiveChats.delete(inactiveChats.keys().next().value!)
+  historyLoad++
+  CURRENT_SESSION_ID.value = id
+  MESSAGES.value = inactiveChats.get(id) ?? []
+  inactiveChats.delete(id)
+  syncDefaultMessages()
+  saveMessages()
+}
+
 export async function loadCurrentSession() {
-  if (CURRENT_SESSION_ID.value) {
-    try {
-      const detail = await API.getSession(CURRENT_SESSION_ID.value)
-      const normalized = normalizeMessages(detail.messages)
-      // 只有后端有数据时才替换，否则保留本地消息
-      if (normalized.length > 0) {
-        MESSAGES.value = normalized
-        syncDefaultMessages()
-        // 异步回填灵魂数据（从认知记忆 / soul API）
-        backfillSoulDataForSession()
-        return
-      }
-    }
-    catch {
-      CURRENT_SESSION_ID.value = null
+  const id = CURRENT_SESSION_ID.value || 'default'
+  const target = MESSAGES.value
+  const generation = ++historyLoad
+  try {
+    const detail = await API.getSession(id)
+    if (generation !== historyLoad || target !== MESSAGES.value) return
+    const history = normalizeMessages(detail.messages)
+    if (history.length) {
+      const liveById = new Map(target.filter(item => item.messageId).map(item => [item.messageId, item]))
+      const seen = new Set(history.map(item => item.messageId).filter(Boolean))
+      const merged = history.map(item => liveById.get(item.messageId) ?? item)
+      target.splice(0, target.length, ...merged, ...target.filter(item =>
+        item.messageId ? !seen.has(item.messageId)
+          : !history.some(row => !row.messageId && row.role === item.role && row.content === item.content),
+      ))
+      syncDefaultMessages()
+      saveMessages()
+      if (!window.electronAPI) void backfillSoulDataForSession()
     }
   }
-  // 保留现有消息
-  syncDefaultMessages()
+  catch {
+    // A failed reload does not silently switch to a different conversation.
+  }
 }
 
 async function backfillSoulDataForSession() {
@@ -384,7 +370,7 @@ async function backfillSoulDataForSession() {
   const lastAi = msgs
     .filter(m => m.role === 'assistant')
     .slice(-1)[0]
-  if (!lastAi || (lastAi as any).soulData?.emotions?.length || (lastAi as any).soulData?.innerThought || (lastAi as any).soulData?.attribution || (lastAi as any).soulData?.reflection || (lastAi as any).soulData?.thinking) return
+  if (!lastAi || (lastAi.platform === 'desktop' && lastAi.messageId) || (lastAi as any).soulData?.emotions?.length || (lastAi as any).soulData?.innerThought || (lastAi as any).soulData?.attribution || (lastAi as any).soulData?.reflection || (lastAi as any).soulData?.thinking) return
 
   try {
     const res = await fetch(`http://localhost:${apiPort.value}/api/soul/current`)
@@ -410,23 +396,17 @@ async function backfillSoulDataForSession() {
 }
 
 export function newSession() {
-  CURRENT_SESSION_ID.value = null
-  MESSAGES.value = []
-  saveMessages()
-  syncDefaultMessages()
+  swapSession(crypto.randomUUID().replaceAll('-', ''))
   IS_TEMPORARY_SESSION.value = false
 }
 
 export function newTemporarySession() {
-  CURRENT_SESSION_ID.value = null
-  MESSAGES.value = []
-  saveMessages()
-  syncDefaultMessages()
+  swapSession(crypto.randomUUID().replaceAll('-', ''))
   IS_TEMPORARY_SESSION.value = true
 }
 
 export async function switchSession(id: string) {
-  CURRENT_SESSION_ID.value = id
+  swapSession(id)
   IS_TEMPORARY_SESSION.value = false
   await loadCurrentSession()
 }
@@ -452,5 +432,6 @@ export function formatRelativeTime(iso: string) {
 declare global {
   interface WindowEventMap {
     token: CustomEvent<StreamChunk>
+    'miya-chat-rendered': Event
   }
 }

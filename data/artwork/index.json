@@ -1,4 +1,29 @@
 {
-  "images": [],
-  "total": 0
+  "images": [
+    {
+      "id": "art_909919ca3e9e_0",
+      "filename": "proxy_image_art_909919ca3e9e_0.png",
+      "path": "artwork\\images\\proxy_image_art_909919ca3e9e_0.png",
+      "size": 2715306,
+      "provider": "proxy_image",
+      "prompt": "绘制一张原创角色弥娅的细腻二次元插画。成年女性，长而柔顺的月银色头发，灰蓝色眼睛，发侧别一枚小蓝花，穿浅灰针织开衫和白色长裙。夜里刚读完一页书，坐在窗边低头把一枚干花夹进书里，桌上有喝到一半的热茶。冷蓝月光与暖色台灯照在手和纸页上。神情自然放松，手部动作清楚，构图从胸口到桌面，画面不要任何文字、标志或水印。",
+      "width": 1312,
+      "height": 1199,
+      "created_at": "2026-11-26T07:55:32.065840+00:00",
+      "metadata": {}
+    },
+    {
+      "id": "art_87b79aaa3a83_0",
+      "filename": "proxy_image_art_87b79aaa3a83_0.png",
+      "path": "artwork\\images\\proxy_image_art_87b79aaa3a83_0.png",
+      "size": 1824663,
+      "provider": "proxy_image",
+      "prompt": "绘制一张原创角色弥娅的细腻二次元插画。成年女性，长而柔顺的月银色头发，灰蓝色眼睛，发侧别一枚小蓝花，穿浅灰针织开衫和白色长裙。夜里刚读完一页书，坐在窗边低头把一枚干花夹进书里，桌上有喝到一半的热茶。冷蓝月光与暖色台灯照在手和纸页上。神情自然放松，手部动作清楚，构图从胸口到桌面，画面不要任何文字、标志或水印。",
+      "width": 1024,
+      "height": 1024,
+      "created_at": "2026-11-26T07:49:50.684670+00:00",
+      "metadata": {}
+    }
+  ],
+  "total": 2
 }

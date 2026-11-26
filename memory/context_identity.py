@@ -77,9 +77,17 @@ class ContextIdentity:
 
 
 def matches_context_scope(memory: Any, query: Any) -> bool:
+    metadata = getattr(memory, "metadata", {}) or {}
+    receipt_session = metadata.get("receipt_private_session")
+    if receipt_session:
+        # Only a transcript read for the original private conversation may
+        # surface this text. Broad semantic recall is not a cross-end grant.
+        return bool(
+            query.private_only and not query.group_id and not query.scope_group_id
+            and query.platform == memory.platform and query.session_id == receipt_session
+        )
     if not query.scope_user_ids and not query.scope_group_id:
         return True
-    metadata = getattr(memory, "metadata", {}) or {}
     visibility = metadata.get("visibility", "")
     group_id = effective_group_id(memory)
     if visibility in {"public", "global"}:

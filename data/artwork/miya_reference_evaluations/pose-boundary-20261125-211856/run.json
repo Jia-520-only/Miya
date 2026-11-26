@@ -1,0 +1,184 @@
+{
+  "cases": {
+    "over_shoulder": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "重新构图：镜头从弥娅正后方偏左拍摄，清楚看见背部和肩线；她原本正在厨房柜前拿杯子，身体仍朝柜子，只转头从肩上回望。只见一部分侧脸，不要把身体转成正面。中景，杯子和拿杯子的手在画面内。",
+        "parameters_json": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "style_mode": "life",
+          "origin_pattern": false,
+          "width": 768,
+          "height": 1024,
+          "seed": 43780626,
+          "steps": 32,
+          "cfg": 1.0,
+          "scene": "清晨室内厨房，木质柜台和一只正在拿起的马克杯",
+          "state": "听见身后动静，平静又稍感好奇",
+          "outfit": "米白圆领长袖针织衫和浅灰家居长裤，完整覆盖双肩，蓝色花发饰保留",
+          "lighting": "柔和的清晨自然光，不画月亮和雨窗"
+        }
+      },
+      "status": "success",
+      "prompt_id": "f3f2063a-e694-4b8e-b35a-1115b79e9c32",
+      "result": {
+        "status": "success",
+        "prompt_id": "f3f2063a-e694-4b8e-b35a-1115b79e9c32",
+        "workflow": "miya_reference",
+        "creative": {
+          "mode": "reference_pose",
+          "mode_label": "参考图姿势创作",
+          "reference_policy": "local_reference_image",
+          "reference_uploaded": false,
+          "reference_asset": "miya_moonlight_v1_reference.png"
+        },
+        "files": [
+          {
+            "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/f3f2063a-e694-4b8e-b35a-1115b79e9c32/Miya/creative/reference_pose_00006_.png",
+            "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00006_.png&subfolder=Miya%5Ccreative&type=output"
+          }
+        ],
+        "local_paths": [
+          "D:/MiyaFactory/Miya/data/artwork/comfyui/f3f2063a-e694-4b8e-b35a-1115b79e9c32/Miya/creative/reference_pose_00006_.png"
+        ],
+        "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。"
+      }
+    },
+    "rear_view": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "严格正背面，镜头正对她的后背，弥娅面向书架，在把一本书放回书架。头也正对书架，不转头；完全看不到眼睛、鼻子或嘴。画面从头到膝盖，能看清她的长发背面和伸出去的右手。",
+        "parameters_json": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "style_mode": "life",
+          "origin_pattern": false,
+          "width": 768,
+          "height": 1024,
+          "seed": 43780626,
+          "steps": 32,
+          "cfg": 1.0,
+          "scene": "安静的图书馆书架之间",
+          "state": "专心归还一本书",
+          "outfit": "浅蓝长袖衬衫配灰蓝长裙，蓝花发饰保留",
+          "lighting": "图书馆柔和的漫射灯光，不画月亮和雨窗"
+        }
+      },
+      "status": "success",
+      "prompt_id": "0e24d5b2-40ab-4730-b5e7-af9cbeff2d93",
+      "result": {
+        "status": "success",
+        "prompt_id": "0e24d5b2-40ab-4730-b5e7-af9cbeff2d93",
+        "workflow": "miya_reference",
+        "creative": {
+          "mode": "reference_pose",
+          "mode_label": "参考图姿势创作",
+          "reference_policy": "local_reference_image",
+          "reference_uploaded": false,
+          "reference_asset": "miya_moonlight_v1_reference.png"
+        },
+        "files": [
+          {
+            "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/0e24d5b2-40ab-4730-b5e7-af9cbeff2d93/Miya/creative/reference_pose_00007_.png",
+            "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00007_.png&subfolder=Miya%5Ccreative&type=output"
+          }
+        ],
+        "local_paths": [
+          "D:/MiyaFactory/Miya/data/artwork/comfyui/0e24d5b2-40ab-4730-b5e7-af9cbeff2d93/Miya/creative/reference_pose_00007_.png"
+        ],
+        "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。"
+      }
+    },
+    "high_angle": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "明确高机位，镜头从人物头顶前上方约六十度俯视，能同时看到头顶、桌面和椅座，呈现正确透视。弥娅坐在餐桌边，一边低头看桌面，一边用双手剥一只橘子；面孔斜向桌面，不抬头看镜头。",
+        "parameters_json": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "style_mode": "life",
+          "origin_pattern": false,
+          "width": 768,
+          "height": 1024,
+          "seed": 43780626,
+          "steps": 32,
+          "cfg": 1.0,
+          "scene": "白天的餐桌，桌面有一只瓷盘和少量橘子皮",
+          "state": "轻松、专注在手上的小事",
+          "outfit": "雾蓝圆领长袖家居衫，蓝花发饰保留",
+          "lighting": "晴天日光，桌面明亮，不画夜景或月亮"
+        }
+      },
+      "status": "success",
+      "prompt_id": "61300113-8206-43f0-85d4-2fe93365711a",
+      "result": {
+        "status": "success",
+        "prompt_id": "61300113-8206-43f0-85d4-2fe93365711a",
+        "workflow": "miya_reference",
+        "creative": {
+          "mode": "reference_pose",
+          "mode_label": "参考图姿势创作",
+          "reference_policy": "local_reference_image",
+          "reference_uploaded": false,
+          "reference_asset": "miya_moonlight_v1_reference.png"
+        },
+        "files": [
+          {
+            "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/61300113-8206-43f0-85d4-2fe93365711a/Miya/creative/reference_pose_00008_.png",
+            "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00008_.png&subfolder=Miya%5Ccreative&type=output"
+          }
+        ],
+        "local_paths": [
+          "D:/MiyaFactory/Miya/data/artwork/comfyui/61300113-8206-43f0-85d4-2fe93365711a/Miya/creative/reference_pose_00008_.png"
+        ],
+        "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。"
+      }
+    },
+    "motion_full_body": {
+      "request": {
+        "action": "generate",
+        "workflow": "miya_reference",
+        "prompt": "横侧方向拍摄的竖幅全身动作。弥娅正在侧身走下两级台阶：一只脚踏在较低的台阶上，另一只脚仍在上一级，身体重心前移，左手轻扶扶手，视线自然向下。头顶、两只手和两只鞋完整入镜，鞋底和画面边缘留余量，不要站定摆拍。",
+        "parameters_json": {
+          "reference_image": "miya_moonlight_v1_reference.png",
+          "style_mode": "life",
+          "origin_pattern": false,
+          "width": 768,
+          "height": 1024,
+          "seed": 43780626,
+          "steps": 32,
+          "cfg": 1.0,
+          "scene": "白天的室内楼梯，光线干净，没有月亮、夜窗或雨景",
+          "state": "在家随意下楼，注意脚下",
+          "outfit": "浅灰蓝开衫、白色内搭、深灰直筒长裤和平底鞋，蓝花发饰保留",
+          "lighting": "暖白日光，维持原画细腻的动漫插画表现"
+        }
+      },
+      "status": "success",
+      "prompt_id": "dd15de18-2e6a-4938-998e-d77532f707c6",
+      "result": {
+        "status": "success",
+        "prompt_id": "dd15de18-2e6a-4938-998e-d77532f707c6",
+        "workflow": "miya_reference",
+        "creative": {
+          "mode": "reference_pose",
+          "mode_label": "参考图姿势创作",
+          "reference_policy": "local_reference_image",
+          "reference_uploaded": false,
+          "reference_asset": "miya_moonlight_v1_reference.png"
+        },
+        "files": [
+          {
+            "local_path": "D:/MiyaFactory/Miya/data/artwork/comfyui/dd15de18-2e6a-4938-998e-d77532f707c6/Miya/creative/reference_pose_00009_.png",
+            "view_url": "http://127.0.0.1:3198/view?filename=reference_pose_00009_.png&subfolder=Miya%5Ccreative&type=output"
+          }
+        ],
+        "local_paths": [
+          "D:/MiyaFactory/Miya/data/artwork/comfyui/dd15de18-2e6a-4938-998e-d77532f707c6/Miya/creative/reference_pose_00009_.png"
+        ],
+        "message": "生成完成；可用 send_platform_file 发送 local_paths 中的文件。"
+      }
+    }
+  }
+}

@@ -45,3 +45,6 @@ typing-extensions>=4.8.0
 
 # MCP SDK used by the configured DSH Mineradio service
 mcp>=1.0.0,<2.0.0
+
+# Local image decoding for recollection illustrations
+pillow>=10.0.0

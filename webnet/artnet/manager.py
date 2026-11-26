@@ -65,6 +65,7 @@ class ArtProviderManager:
                 "display_name": p.display_name,
                 "description": p.description,
                 "enabled": p.enabled,
+                **({"model": p.model} if p.name == "proxy_image" else {}),
             }
             for p in self._providers.values()
         ]
@@ -90,6 +91,9 @@ class ArtProviderManager:
         style: str = "",
         **kwargs,
     ) -> ArtGenerationResult:
+        if kwargs.get("reference_images") and provider != "proxy_image":
+            return ArtGenerationResult(task_id="", provider=provider, model="", prompt=prompt,
+                                       error="参考图不能通过画板引擎自动转发。")
         if provider:
             p = self._providers.get(provider)
             if p is None:

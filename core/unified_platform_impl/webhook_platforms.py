@@ -95,6 +95,7 @@ class LarkPlatform(WebhookPlatform):
                     chat_id = msg.chat_id or ""
                     msg_type = "group" if msg.chat_type == "group" else "private"
                     if content:
+                        is_private_user = msg.chat_type == "p2p" and getattr(event.sender, "sender_type", "") == "user"
                         asyncio.create_task(
                             platform._handle_lark_message(
                                 content,
@@ -103,6 +104,7 @@ class LarkPlatform(WebhookPlatform):
                                 msg_type,
                                 images=images if images else None,
                                 files_ctx=files_ctx if files_ctx else None,
+                                appearance_message_id=msg_id if is_private_user and msg_type_val == "text" else "",
                             )
                         )
                 except Exception as e:
@@ -138,16 +140,22 @@ class LarkPlatform(WebhookPlatform):
         msg_type,
         images=None,
         files_ctx=None,
+        appearance_message_id="",
     ):
+        from core.miya_external_appearance import ExternalAppearanceReceipt
+
+        appearance_receipt = (ExternalAppearanceReceipt(str(appearance_message_id))
+                              if appearance_message_id and chat_id else None)
         response = await self.route_to_decision_hub(
             content=content,
             user_id=str(user_id),
             user_name=str(user_id),
             message_type=msg_type,
-            group_id=chat_id,
+            group_id=chat_id if msg_type != "private" else "",
             is_at_bot="@_all" in content or "@全员" in content,
             images=images,
             files=files_ctx,
+            **({"appearance_receipt": appearance_receipt} if appearance_receipt else {}),
         )
         if response:
             try:
@@ -166,7 +174,9 @@ class LarkPlatform(WebhookPlatform):
                 )
                 req = CreateMessageRequest.builder().receive_id_type("chat_id").request_body(body).build()
                 client = lark.Client.builder().app_id(self._app_id).app_secret(self._app_secret).build()
-                client.im.v1.message.create(req)
+                result = await asyncio.to_thread(client.im.v1.message.create, req)
+                if appearance_receipt and result.success() and getattr(result.data, "message_id", None):
+                    appearance_receipt.accepted()
             except Exception as e:
                 logger.warning(f"[lark] 回复失败: {e}")
 

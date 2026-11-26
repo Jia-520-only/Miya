@@ -13,7 +13,9 @@ import json as _json
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+from core.miya_external_appearance import ExternalAppearanceReceipt
 
 logger = logging.getLogger("Miya.PlatformMessageMixin")
 
@@ -179,7 +181,9 @@ class MessageMixin:
         extra: Optional[Dict] = None,
         files: Optional[List[Any]] = None,
         images: Optional[List[Any]] = None,
-    ) -> str:
+        on_reply_ready: Callable[[Any, dict], None] | None = None,
+        appearance_receipt: ExternalAppearanceReceipt | None = None,
+    ) -> str | None:
         """
         将平台消息路由到 DecisionHub 并返回响应
 
@@ -195,6 +199,7 @@ class MessageMixin:
             extra: 额外数据
             files: 文件上下文列表 (FileContext 或 dict)
             images: 图片上下文列表 (FileContext 或 dict)
+            appearance_receipt: 仅由有可信文字发送回执的适配器提供。
 
         Returns:
             弥娅的响应文本
@@ -327,13 +332,37 @@ class MessageMixin:
                 except Exception as e:
                     logger.debug(f"[Pipeline] 检测失败: {e}")
 
+                # Only an adapter with a receipt boundary can ask for deferred speech.
+                if on_reply_ready is not None:
+                    mlink_msg.content["_text_reply_receipt_required"] = True
                 # ── 统一路由：DecisionHub 处理所有消息 ──
-                response = await miya.decision_hub.process_perception_cross_platform(mlink_msg)
+                from core.miya_appearance_intent import appearance_turn
+                from core.miya_external_appearance import external_appearance
+
+                # Decide once, after assembling the real adapter message, not from
+                # model output or caller-supplied perception metadata.
+                follow = None
+                if appearance_receipt is not None and isinstance(content, str) and content.strip():
+                    follow = external_appearance.prepare(
+                        self.platform_id, str(user_id), appearance_receipt.upstream_id,
+                        str(mlink_msg.content.get("message_id") or mlink_msg.message_id),
+                        message_type=message_type, group_id=group_id, has_media=bool(files or images),
+                    )
+                from core.miya_picture_intent import picture_turn
+
+                with appearance_turn(follow.turn if follow else None), picture_turn(follow.picture if follow else None):
+                    response = await miya.decision_hub.process_perception_cross_platform(mlink_msg)
 
                 # === 通用后处理 ===
                 if response:
                     response = self._filter_thinking(response)
                     response = self._filter_output(response)
+                if appearance_receipt is not None and follow and isinstance(response, str) and response.strip():
+                    appearance_receipt.capture = follow
+                if on_reply_ready is not None:
+                    if response and response.strip():
+                        on_reply_ready(miya.decision_hub, mlink_msg.content)
+                    return response
                 # TTS 本地播放 (fire-and-forget, 所有平台)
                 if response and self._tts_should_local():
                     asyncio.ensure_future(self._tts_play_response(response))
@@ -345,7 +374,7 @@ class MessageMixin:
 
         except Exception as e:
             logger.error(f"[{self.platform_id}] 消息处理异常: {e}", exc_info=True)
-            return f"处理消息时出错了: {e}"
+            return None if on_reply_ready is not None else f"处理消息时出错了: {e}"
         finally:
             reset_current_platform_adapter(adapter_token)
 

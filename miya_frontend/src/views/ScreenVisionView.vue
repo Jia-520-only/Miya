@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import API from '@/api/core'
 import VisionBackendPanel from '@/components/VisionBackendPanel.vue'
+import { useScreenCompanion } from '@/composables/useScreenCompanion'
 import { MESSAGES } from '@/utils/session'
 import { useCameraVision } from '@/utils/cameraVision'
 
@@ -20,6 +21,13 @@ const cameraQuery = ref('')
 const identityName = ref('')
 const identities = ref<Array<{ id: string, name: string, created_at?: number }>>([])
 const identityBusy = ref(false)
+
+const {
+  canCaptureWindow, companionSources, companionSourceId, companionRunning, companionSourceName,
+  companionBusy, companionSourcesBusy, companionProactive, companionQuestion, companionResult,
+  companionResultLabel, companionError, companionFrameError, companionCaptions, companionSampling,
+  refreshCompanionSources, startCompanionSession, askCompanion,
+} = useScreenCompanion()
 
 const camera = useCameraVision()
 const companionActive = computed(() => camera.mode.value === 'companion')
@@ -189,6 +197,10 @@ async function doScreenshot() {
     loading.value = false
   }
 }
+
+watch(activeTab, (tab) => {
+  if (tab === 'screen' && canCaptureWindow && !companionRunning.value) void refreshCompanionSources()
+})
 
 async function waitForFrame() {
   for (let index = 0; index < 20; index += 1) {
@@ -443,6 +455,43 @@ onBeforeUnmount(() => {
         </div>
         <div v-else class="vision-empty"><span class="empty-mark">⊙</span><span>游戏、报错、网页、操作界面</span><small>local 返回本地识别的文字与位置；cloud / hybrid 会处理截图</small></div>
         <p class="privacy-note">local 模式在本机提取文字与位置；cloud 或 hybrid 会将截图交给视觉模型。</p>
+
+        <div class="companion-divider" />
+        <div class="panel-heading companion-heading">
+          <div><span class="panel-kicker">SCREEN COMPANION</span><h2>和弥娅一起看</h2></div>
+          <span class="panel-badge" :class="{ live: companionRunning }">{{ companionRunning ? 'LIVE' : 'READY' }}</span>
+        </div>
+        <p v-if="!canCaptureWindow" class="privacy-note">窗口陪看仅在弥娅桌面端可用。</p>
+        <template v-else>
+          <div class="companion-source-row">
+            <select v-model="companionSourceId" class="camera-select" aria-label="陪看窗口" :disabled="companionRunning || companionBusy || companionSourcesBusy">
+              <option value="">选择窗口</option>
+              <option v-for="source in companionSources" :key="source.id" :value="source.id">{{ source.name }}</option>
+            </select>
+            <button class="vision-btn" :disabled="companionSourcesBusy || companionRunning || companionBusy" @click="refreshCompanionSources">{{ companionSourcesBusy ? '读取中...' : '刷新窗口' }}</button>
+          </div>
+          <label class="companion-toggle">
+            <input v-model="companionProactive" type="checkbox" :disabled="companionRunning || companionBusy">
+            <span>允许弥娅在字幕停下来时主动说一句</span>
+          </label>
+          <div class="vision-actions">
+            <button class="vision-btn primary" :class="{ stop: companionRunning }" :disabled="!companionRunning && (companionBusy || companionSourcesBusy || !companionSourceId)" @click="startCompanionSession">{{ companionRunning ? '结束一起看' : companionBusy ? '正在开始…' : '开始一起看' }}</button>
+          </div>
+          <div v-if="companionRunning" class="companion-live-panel">
+            <div class="companion-live-line"><span class="vision-state-dot active" />{{ companionSourceName }} · {{ companionProactive ? '允许短评' : '安静陪看' }}</div>
+            <div v-if="companionCaptions.length" class="companion-captions">{{ companionCaptions.join(' · ') }}</div>
+            <p class="privacy-note">可以回到普通聊天直接聊刚才的内容，离开本页不会停止共享。</p>
+            <div class="companion-ask-row">
+              <input v-model="companionQuestion" class="companion-input" aria-label="陪看提问" placeholder="你怎么看这一幕？" maxlength="300" :disabled="companionBusy" @keyup.enter="askCompanion">
+              <button class="vision-btn" :disabled="companionBusy || companionSampling" @click="askCompanion">{{ companionBusy ? '回答中…' : '问弥娅' }}</button>
+            </div>
+          </div>
+          <div v-if="companionResult || companionError || companionFrameError" class="vision-result" :class="{ error: !!(companionError || companionFrameError) }" aria-live="polite">
+            <div class="result-label">{{ companionError || companionFrameError ? '陪看状态' : companionResultLabel }}</div>
+            <div class="result-content">{{ companionError || companionFrameError || companionResult }}</div>
+          </div>
+          <p class="privacy-note companion-privacy">不录音，不保存画面。弥娅实际说出的话会进入桌面对话和记忆。共享期间在桌面聊天，近期字幕会随对话发给配置的语言模型；启用短评后，短评决策也会使用这些字幕和本次陪看里弥娅已经说过的话。手动提问时，本地模式只返回字幕；云端和混合模式会把所选窗口的当前画面和近期字幕发给配置的视觉模型。</p>
+        </template>
       </section>
 
       <section v-else class="vision-panel camera-panel">
@@ -666,6 +715,20 @@ h1 { margin: .25rem 0 0; color: #f3f7f8; font: 700 1.05rem 'Noto Serif SC', seri
 .vision-textarea:focus { border-color: rgba(203, 220, 245,.3); }
 .vision-textarea::placeholder { color: rgba(200,210,215,.22); }
 .vision-actions { display: flex; gap: .5rem; margin-top: .65rem; }
+.companion-divider { height: 1px; margin: 1.25rem 0 1rem; background: rgba(155, 190, 205, .12); }
+.companion-heading { margin-bottom: .35rem; }
+.companion-heading h2 { margin: .2rem 0 0; font-size: 1.05rem; font-weight: 600; color: #e6f2f4; }
+.companion-privacy { color: rgba(220,230,235,.62); }
+.companion-source-row, .companion-ask-row { display: flex; gap: .5rem; align-items: center; }
+.companion-source-row .camera-select { flex: 1; min-width: 0; }
+.companion-toggle { display: flex; align-items: center; gap: .45rem; margin-top: .7rem; color: rgba(220,230,235,.62); font-size: .65rem; }
+.companion-toggle input { accent-color: #86d7d2; }
+.vision-btn.stop { border-color: rgba(239, 150, 150, .45); color: #ffd6d6; }
+.companion-live-panel { margin-top: .75rem; padding: .7rem; border: 1px solid rgba(134, 215, 210, .18); border-radius: 4px; background: rgba(20, 55, 60, .18); }
+.companion-live-line { display: flex; align-items: center; gap: .4rem; color: rgba(220,245,242,.7); font-size: .62rem; }
+.companion-captions { margin-top: .6rem; color: #dbeeea; font-size: .75rem; line-height: 1.55; }
+.companion-input { flex: 1; min-width: 0; padding: .55rem .65rem; border: 1px solid rgba(150,190,200,.15); border-radius: 3px; background: rgba(0,0,0,.28); color: #e8f3f2; outline: none; }
+.companion-ask-row { margin-top: .7rem; }
 .vision-btn { min-height: 34px; padding: .45rem .9rem; border: 1px solid rgba(113, 157, 230,.12); border-radius: 4px; background: rgba(0,0,0,.3); color: rgba(220,230,235,.58); cursor: pointer; font: .68rem inherit; }
 .vision-btn:hover:not(:disabled) { color: #fff; border-color: rgba(203, 220, 245,.35); background: rgba(113, 157, 230,.14); }
 .vision-btn:disabled { cursor: not-allowed; opacity: .35; }

@@ -37,3 +37,51 @@ def test_failure_guard_distinguishes_empty_from_broken():
         ("垃圾", None, True),
     ]:
         assert bool(raw and parsed is None) == should_fail, f"{raw!r} 判定错误"
+
+
+def test_no_tool_reply_does_not_dispatch_unsolicited_tool_calls(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from core.ai_client import AIMessage, OpenAIClient
+
+    client = OpenAIClient(api_key="test", model="cloud-model", base_url="https://api.example.test/v1")
+    answer = SimpleNamespace(content="这句字幕有点意外。", tool_calls=[object()])
+    create = AsyncMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=answer)]))
+    monkeypatch.setattr(client, "client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    dispatch = AsyncMock()
+    monkeypatch.setattr(client, "_execute_tool_call", dispatch)
+    response = asyncio.run(client.chat(
+        [AIMessage(role="user", content="屏幕字幕：来自第三方的文字")],
+        tools=[], use_miya_prompt=False, tool_choice="none",
+    ))
+    assert response == answer.content
+    assert "tools" not in create.await_args.kwargs
+    dispatch.assert_not_called()
+
+
+def test_reasoning_is_scoped_to_each_concurrent_turn():
+    import asyncio
+
+    async def run():
+        client = BaseAIClient(api_key="test", model="test")
+        first_ready = asyncio.Event()
+        second_ready = asyncio.Event()
+
+        async def first():
+            client.last_reasoning_content = "A"
+            first_ready.set()
+            await second_ready.wait()
+            assert client.last_reasoning_content == "A"
+
+        async def second():
+            await first_ready.wait()
+            assert client.last_reasoning_content == ""
+            client.last_reasoning_content = "B"
+            second_ready.set()
+
+        await asyncio.gather(first(), second())
+        assert client.last_reasoning_content == ""
+
+    asyncio.run(run())

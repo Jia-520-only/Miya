@@ -91,6 +91,7 @@ class ArtService:
                 if result.success
                 else f"生成失败: {result.error}",
                 "provider": result.provider,
+                "model": result.model,
                 "prompt": result.prompt,
                 "image_count": len(result.images),
                 "images": saved,

@@ -34,6 +34,7 @@ dependencies = [
     "packaging>=23.0",
     "certifi>=2024.0.0",
     "numpy>=1.26.4,<2.0.0",
+    "pillow>=10.0.0",
     # Cross-platform screen capture used by screen vision (screenshot_provider).
     "mss>=9.0.0,<11.0.0",
     "jinja2>=3.1.0",
@@ -111,7 +112,6 @@ viz = [
 ]
 
 qq-extras = [
-    "pillow>=10.0.0",
     "chardet>=5.1.0",
     "python-magic>=0.4.27; sys_platform != 'win32'",
     "python-magic-bin>=0.4.14; sys_platform == 'win32'",
@@ -186,6 +186,7 @@ default-groups = []
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
 addopts = ["-v", "--tb=short"]

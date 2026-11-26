@@ -1,13 +1,69 @@
 <script setup lang="ts">
-import type { Message, ToolEvent } from '@/utils/session'
-import { computed, ref } from 'vue'
+import type { AppearanceFollowChoice } from '@/types/appearance-window'
+import type { DesktopDisplayReceipt, Message, ToolEvent } from '@/utils/session'
+import { saveMessages } from '@/utils/session'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import API from '@/api/core'
 import { CONFIG } from '@/utils/config'
 import { buildEmotionColorMap } from '@/utils/emotionColors'
 import { getPlatformColor, getPlatformLabel } from '@/utils/platform'
 import Markdown from './Markdown.vue'
+import MiyaPictureOffer from './MiyaPictureOffer.vue'
 import SoulCard from './SoulCard.vue'
+import ScreenCompanionInvitation from './ScreenCompanionInvitation.vue'
 
 const props = defineProps<Message>()
+const emit = defineEmits<{
+  pictureOfferChange: [offer: NonNullable<Message['pictureOffer']>]
+  desktopDisplayed: [receipt: DesktopDisplayReceipt, expression?: AppearanceFollowChoice]
+}>()
+
+const bubble = ref<HTMLElement | null>(null)
+let intersects = false
+let observer: IntersectionObserver | undefined
+
+async function acknowledge(receipt: DesktopDisplayReceipt) {
+  receipt.state = 'confirming'
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const confirmed = await API.confirmDesktopDisplay(receipt.sessionId, receipt.replyId)
+      receipt.state = 'displayed'
+      emit('desktopDisplayed', receipt, confirmed?.appearanceExpression)
+      saveMessages()
+      return
+    }
+    catch (error: any) {
+      const status = error?.response?.status
+      if (status && status < 500) break
+      if (attempt < 2) await new Promise(resolve => window.setTimeout(resolve, (attempt + 1) * 750))
+    }
+  }
+  receipt.state = 'unconfirmed'
+}
+
+function confirmIfVisible() {
+  const receipt = props.desktopReceipt
+  if (props.role !== 'assistant' || !props.content || props.generating || !receipt || receipt.state !== 'pending') return
+  if (!intersects || document.visibilityState !== 'visible' || !bubble.value?.getClientRects().length) return
+  void acknowledge(receipt)
+}
+
+watch([bubble, () => props.desktopReceipt?.replyId], () => {
+  observer?.disconnect()
+  document.removeEventListener('visibilitychange', confirmIfVisible)
+  intersects = false
+  if (!bubble.value || props.desktopReceipt?.state !== 'pending') return
+  observer = new IntersectionObserver(([entry]) => {
+    intersects = Boolean(entry?.isIntersecting && entry.intersectionRatio > 0)
+    confirmIfVisible()
+  })
+  observer.observe(bubble.value)
+  document.addEventListener('visibilitychange', confirmIfVisible)
+}, { flush: 'post' })
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  document.removeEventListener('visibilitychange', confirmIfVisible)
+})
 
 const ROLE_MAP: Record<string, string> = {
   assistant: '弥娅',
@@ -135,7 +191,7 @@ function toolBody(event: ToolEvent): string {
   <div v-if="role === 'info'" class="info-divider">
     <span class="info-text">{{ content }}</span>
   </div>
-  <div v-else class="msg-shell" :class="{ 'has-soul-card': detailOpen && soulDetail }">
+  <div v-else ref="bubble" class="msg-shell" :class="{ 'has-soul-card': detailOpen && soulDetail }">
     <div class="msg-card" :class="[role, { generating }]" :style="{ '--role-color': ROLE_COLOR_VAR[role] || 'var(--miya-chat-ai)' }">
     <!-- 四角 bracket -->
     <div class="card-corner tl" />
@@ -176,6 +232,9 @@ function toolBody(event: ToolEvent): string {
         <span class="bar-pulse" />
         <span>{{ status || 'LINK' }}</span>
       </span>
+      <span v-else-if="desktopReceipt?.state === 'unconfirmed'" class="bar-status">
+        未确认写入历史
+      </span>
     </div>
 
     <!-- 展开/收起按钮（绝对定位，不受裁剪影响） -->
@@ -210,6 +269,21 @@ function toolBody(event: ToolEvent): string {
         <span>{{ status }}</span>
       </div>
       <Markdown v-else :source="displaySource" />
+
+      <ScreenCompanionInvitation
+        v-if="role === 'assistant' && companionInvitation && desktopReceipt?.state === 'displayed'"
+        :key="desktopReceipt.replyId"
+        :receipt="desktopReceipt"
+        :invitation="companionInvitation"
+      />
+
+        <MiyaPictureOffer
+          v-if="role === 'assistant' && pictureOffer && desktopReceipt?.state === 'displayed'"
+          :key="pictureOffer.id"
+          :receipt="desktopReceipt"
+          :offer="pictureOffer"
+          @change="emit('pictureOfferChange', $event)"
+        />
 
       <!-- 工具事件 -->
       <div v-if="toolEvents?.length" class="card-tools">

@@ -2,7 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import API from '@/api/art'
-import type { ArtProviderInfo, ArtImageEntry, ArtGenerateResult } from '@/types/art'
+import type { ArtGenerateParams, ArtImageEntry, ArtGenerateResult } from '@/types/art'
 import PromptPanel from '@/components/artboard/PromptPanel.vue'
 import GallerySidebar from '@/components/artboard/GallerySidebar.vue'
 import DoodleCanvas from '@/components/artboard/DoodleCanvas.vue'
@@ -35,18 +35,7 @@ async function loadGallery() {
   } catch {}
 }
 
-async function handleGenerate(params: {
-  prompt: string
-  provider: string
-  negativePrompt: string
-  width: number
-  height: number
-  steps: number
-  cfgScale: number
-  seed: number | null
-  numImages: number
-  style: string
-}) {
+async function handleGenerate(params: ArtGenerateParams) {
   generating.value = true
   error.value = ''
   generateResult.value = null
@@ -62,7 +51,10 @@ async function handleGenerate(params: {
       error.value = res.error || '生成失败'
     }
   } catch (e: any) {
-    error.value = e?.message || '请求失败'
+    const detail = e?.response?.data?.detail
+    error.value = params.references?.length && e?.response?.status === 404
+      ? '当前后端还没有参考图入口，请更新或重启后端再试。'
+      : typeof detail === 'string' ? detail : e?.message || '请求失败'
   } finally {
     generating.value = false
   }

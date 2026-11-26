@@ -112,7 +112,7 @@ def _extract_windows_accessibility() -> dict[str, Any]:
     return {"status": "available", "window_title": window_title, "elements": controls}
 
 
-def analyze_local_screen(data_url: str) -> dict[str, Any]:
+def analyze_local_screen(data_url: str, *, include_accessibility: bool = True) -> dict[str, Any]:
     """Extract visible text locally without sending or persisting the frame."""
     header, separator, payload = str(data_url or "").partition(",")
     mime = header.removeprefix("data:").split(";", 1)[0].lower()
@@ -167,7 +167,7 @@ def analyze_local_screen(data_url: str) -> dict[str, Any]:
             f"({round((left + right) * 50)}%, {round((top + bottom) * 50)}%) {block['text']}"
         )
 
-    accessibility = _extract_windows_accessibility()
+    accessibility = _extract_windows_accessibility() if include_accessibility else {}
     ocr_indexes = {" ".join(item["text"].casefold().split()): index for index, item in enumerate(elements)}
     accessibility_lines = []
     for item in accessibility.get("elements", []):

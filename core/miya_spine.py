@@ -409,23 +409,28 @@ class MiyaSpine:
     #  事件注入
     # ══════════════════════════════════════════════════
 
-    def emit_event(self, event: MiyaEvent) -> MiyaEvent:
-        """进入统一生命事件总线，并同步分发给所有器官。"""
+    def emit_event(self, event: MiyaEvent, *, claim: bool = False) -> MiyaEvent | None:
+        """Publish an event; a claim must be durably new before an external effect."""
         event = copy.deepcopy(event)
         with self._event_lock:
             if any(previous.event_id == event.event_id for previous in self._event_history):
-                return event
+                return None if claim else event
+            if claim and self._event_journal is None:
+                raise RuntimeError("A delivery claim requires the life journal")
             if self._event_journal is not None:
                 try:
                     self.flush_event_journal()
                     if self._pending_journal_events:
                         raise OSError(self._persistence_error or "前序事件尚未落盘")
                     if not self._event_journal.append(event):
-                        return event
+                        return None if claim else event
                     self._persistence_error = ""
                 except Exception as exc:
                     self._persistence_error = str(exc)
                     self._failed_writes += 1
+                    if claim:
+                        # Do not queue a claim for work that was never allowed to start.
+                        raise
                     self._failed_event_ids.append(event.event_id)
                     if len(self._pending_journal_events) >= 512:
                         self._pending_journal_events.popleft()
@@ -537,6 +542,11 @@ class MiyaSpine:
             payload={"action": action, "result": result},
             importance=0.7,
         ))
+
+    def latest_desktop_image(self, *, user_id: str, session_id: str) -> tuple[dict | None, dict | None]:
+        if self._event_journal is None:
+            raise RuntimeError("Life event journal is not available")
+        return self._event_journal.latest_desktop_image(user_id=user_id, session_id=session_id)
 
     def recall_action_experiences(
         self, *, user_id: str, platform: str, group_id: str = "", session_id: str = "",
