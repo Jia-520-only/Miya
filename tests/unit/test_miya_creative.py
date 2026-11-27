@@ -4,6 +4,8 @@ import asyncio
 import base64
 import io
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -271,7 +273,7 @@ async def test_autonomous_picture_requires_ack_and_only_shares_ready_images(tmp_
         await finishing.wait()
         return {"status": outcome, "local_paths": [str(art)]}
 
-    workshop = SimpleNamespace(handle=AsyncMock(side_effect=render), data_dir=output)
+    workshop = SimpleNamespace(handle=AsyncMock(side_effect=render), data_dir=output, queue_depth=AsyncMock(return_value=0))
     service = MiyaCreative(replies, library, lambda: workshop)
     monkeypatch.setattr("core.web_api.desktop_reply.DesktopReplies", lambda: replies)
     monkeypatch.setattr(miya_creative, "MiyaCreative", lambda _: service)
@@ -316,7 +318,6 @@ async def test_autonomous_picture_requires_ack_and_only_shares_ready_images(tmp_
         finishing.set()
         await service.drawing
         assert workshop.handle.await_count == 2  # no duplicate queue on repeated begin
-        assert not CreativeLibrary(library.path).claim_autonomous_drawing(__import__("time").time())
         assert (await local.post(url + "/status", json=scope)).status_code == (200 if mode == "share" else 404)
         for endpoint in ("/image", "/follow-image"):
             response = await native.post(url + endpoint, json=scope)
@@ -327,6 +328,125 @@ async def test_autonomous_picture_requires_ack_and_only_shares_ready_images(tmp_
         assert (await local.post(url + "/follow-image", json=scope, headers=evidence)).status_code == 403
         service.discard_session("room")
         assert (await local.post(begin, json=scope)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_managed_pictures_ignore_legacy_quota_and_report_queued_work(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "library.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE auto_drawing (slot INTEGER PRIMARY KEY, started REAL NOT NULL)")
+        db.execute("INSERT INTO auto_drawing VALUES (1, 9999999999)")
+    service = MiyaCreative(DesktopReplies(), CreativeLibrary(path))
+    running, finish = asyncio.Event(), asyncio.Event()
+    order = []
+
+    async def generate(card):
+        order.append(card.proposal.prompt)
+        card.engine, card.stage = "comfyui", "running"
+        running.set()
+        await finish.wait()
+        card.state = "ready"
+
+    monkeypatch.setattr(service, "_generate", generate)
+
+    def turn(turn_id):
+        capture = service.managed_turn("", "owner", turn_id, platform="weixin_ilink", sender="verified")
+        context = dict(platform="weixin_ilink", message_type="private", sender_id="verified", _life_correlation_id=turn_id)
+        return capture, context
+
+    first, context = turn("first")
+    with picture_turn(first), caplog.at_level("INFO", logger="core.miya_picture_intent"):
+        draft = {"action": "offer", "prompt": "坐在窗边看书"}
+        assert json.loads(request_picture(context, draft))["reason"] == "mode_required"
+        assert json.loads(request_picture(context, {**draft, "mode": "share"}))["reason"] == "waiting_for_receipt"
+        assert draft["prompt"] not in caplog.text and service.drawing is None
+    service.start_managed(first, lambda _: True)
+    service.start_managed(first, lambda _: True)  # Replay of the same receipt does not draw again.
+    await running.wait()
+    second, context = turn("second")
+    with picture_turn(second):
+        assert json.loads(request_picture(context, {"action": "offer", "mode": "draft", "prompt": "外面下雨了"}))["status"] == "proposed"
+        service.start_managed(second, lambda _: True)
+        assert [item["state"] for item in json.loads(request_picture(context, {"action": "status"}))["drawings"]] == ["running", "queued"]
+        assert json.loads(request_picture({**context, "sender_id": "other"}, {"action": "status"}))["status"] == "rejected"
+        assert service.drawing_status("other") == []
+    finish.set()
+    await service.drawing
+    assert order == ["坐在窗边看书", "外面下雨了"]
+    assert [item["state"] for item in service.drawing_status("owner")] == ["ready", "ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("depth,engine,expected", [(0, "auto", "comfyui"), (2, "auto", "proxy_image"),
+    (None, "auto", "proxy_image"), (2, "comfyui", "comfyui"), (0, "proxy_image", "proxy_image")])
+async def test_autonomous_engine_choice_and_cloud_progress(tmp_path, monkeypatch, depth, engine, expected):
+    from core.miya_picture_intent import PictureProposal
+    from webnet.artnet.providers.base import ArtGenerationResult
+
+    workshop = SimpleNamespace(queue_depth=AsyncMock(return_value=depth))
+    if depth is None:
+        workshop.queue_depth.side_effect = httpx.ConnectError("offline")
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def cloud_generate(prompt, **kwargs):
+        assert "Miya Almeuss" in prompt and "窗边" in prompt
+        assert "reference_images" not in kwargs
+        entered.set()
+        await finish.wait()
+        return ArtGenerationResult(task_id="test", provider="proxy_image", model="test", prompt=prompt, images=[png("green")])
+
+    cloud = SimpleNamespace(generate=AsyncMock(side_effect=cloud_generate), is_available=AsyncMock(return_value=True))
+    service = MiyaCreative(DesktopReplies(), CreativeLibrary(tmp_path / "library.sqlite"), lambda: workshop, lambda: cloud)
+    monkeypatch.setattr(miya_creative, "creation_dir", lambda: tmp_path / "creations")
+    turn = service.managed_turn("", "owner", "turn-id", platform="lark", sender="verified")
+    turn.proposal = PictureProposal(prompt="窗边", mode="share", engine=engine)
+    if expected == "comfyui":
+        assert await service._select_engine(turn.proposal) == (expected, workshop)
+        cloud.generate.assert_not_awaited()
+        return
+
+    shared = Mock(return_value=True)
+    service.start_managed(turn, shared)
+    await asyncio.wait_for(entered.wait(), 3)
+    status = service.drawing_status("owner")[0]
+    assert status["engine"] == expected and status["state"] == "waiting_for_cloud"
+    assert not status["window_queued"]
+    finish.set()
+    await service.drawing
+    ready = service.drawing_status("owner")[0]
+    assert ready["state"] == "ready" and ready["window_queued"]
+    assert shared.call_args.args[0].read_bytes() == png("green")
+
+
+@pytest.mark.asyncio
+async def test_auto_draw_falls_back_to_local_after_relay_failure(tmp_path, monkeypatch):
+    from core.miya_picture_intent import PictureProposal
+    from webnet.artnet.providers.base import ArtGenerationResult
+
+    workshop = SimpleNamespace(queue_depth=AsyncMock(return_value=1))
+    cloud = SimpleNamespace(is_available=AsyncMock(return_value=True), generate=AsyncMock(return_value=ArtGenerationResult(
+        task_id="test", provider="proxy_image", model="test", prompt="画画", error="中转站绘图请求失败（HTTP 502）",
+    )))
+    service = MiyaCreative(DesktopReplies(), CreativeLibrary(tmp_path / "library.sqlite"), lambda: workshop, lambda: cloud)
+
+    async def local_render(card, provider, _parameters, _scene):
+        assert provider == workshop
+        card.state = "ready"
+
+    made_local = AsyncMock(side_effect=local_render)
+    monkeypatch.setattr(service, "_generate_local", made_local)
+    for engine, expected in [("auto", "ready"), ("proxy_image", "error")]:
+        turn = service.managed_turn("", "owner", engine, platform="lark", sender="verified")
+        turn.proposal = PictureProposal(prompt="窗边画画", mode="draft", engine=engine)
+        service.start_managed(turn, Mock())
+        await service.drawing
+        status = service.drawing_status("owner")[0]
+        assert status["state"] == expected
+        if engine == "auto":
+            assert status["engine"] == "comfyui" and "502" in status["fallback_reason"]
+        else:
+            assert status["engine"] == "proxy_image" and not status["fallback_reason"]
+    made_local.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -373,7 +493,7 @@ async def test_managed_picture_uses_text_receipt_and_one_time_local_window_deliv
         return {"status": "success", "local_paths": [str(art)]}
 
     replies = DesktopReplies()
-    workshop = SimpleNamespace(handle=AsyncMock(side_effect=render), data_dir=output)
+    workshop = SimpleNamespace(handle=AsyncMock(side_effect=render), data_dir=output, queue_depth=AsyncMock(return_value=0))
     creative = MiyaCreative(replies, library, lambda: workshop)
     monkeypatch.setattr("core.web_api.desktop_reply.DesktopReplies", lambda: replies)
     monkeypatch.setattr(miya_creative, "MiyaCreative", lambda _: creative)

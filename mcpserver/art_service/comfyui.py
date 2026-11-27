@@ -141,6 +141,11 @@ class ComfyUIWorkshop:
             raise ValueError(f"ComfyUI: {data['error']}")
         return data
 
+    async def queue_depth(self) -> int:
+        async with httpx.AsyncClient(timeout=3) as client:
+            queue = await self._json(client, "GET", "/queue")
+        return len(queue["queue_pending"]) + len(queue["queue_running"])
+
     def _workflow(self, name):
         if name not in WORKFLOWS:
             raise ValueError("workflow 请选择 image、video、miya_free 或 miya_reference")

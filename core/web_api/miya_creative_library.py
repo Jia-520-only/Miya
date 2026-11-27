@@ -56,17 +56,6 @@ class CreativeLibrary:
             db.close()
             raise
 
-    def claim_autonomous_drawing(self, now: float) -> bool:
-        """One attempt per installation per rolling day, including failed attempts."""
-        with closing(self._connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS auto_drawing (slot INTEGER PRIMARY KEY, started REAL NOT NULL)")
-            last = db.execute("SELECT started FROM auto_drawing WHERE slot=1").fetchone()
-            if last and now - last[0] < 86400:
-                return False
-            db.execute("INSERT OR REPLACE INTO auto_drawing VALUES (1, ?)", (now,))
-            return True
-
     def list(self, owner: str, include_style: bool = True) -> list[dict]:
         with closing(self._connect()) as db:
             rows = db.execute("SELECT id, kind, name, description, image IS NOT NULL AS has_image "

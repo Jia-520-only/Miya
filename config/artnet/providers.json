@@ -4,7 +4,7 @@
     "proxy_image": {
       "enabled": true,
       "base_url": "https://api.yinziapi.top",
-      "model": "gpt-image-2",
+      "model": "gpt-image-2.6-exact",
       "env_key": "PROXY_API_KEY",
       "quality": "standard",
       "timeout": 120

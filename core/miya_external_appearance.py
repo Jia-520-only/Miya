@@ -193,12 +193,14 @@ class ExternalAppearance:
             if lease is self.lease and now < min(capture.expires, lease.expires) and self._permitted(lease, capture.platform, capture.sender):
                 creative_key = lease.creative_key
 
-                def share(image: Path) -> None:
+                def share(image: Path) -> bool:
                     current = self.lease
                     now = self.now()
                     if (current and current.creative_key == creative_key and now < current.expires
                             and self._permitted(current, capture.platform, capture.sender)):
                         current.picture = SharedPicture(uuid4().hex, image, capture.platform, capture.sender, now + 15)
+                        return True
+                    return False
 
                 self.creative.start_managed(picture, share)
         choice = {}
