@@ -274,6 +274,18 @@ class SendPlatformFileTool(BaseTool):
                         else:
                             return f"❌ 文件不存在: {file_path}"
 
+                    # Resolve and validate at the actual send boundary, after
+                    # aliases/fuzzy lookup and waiting for the platform lock.
+                    # Errors in a managed task's manifest must never fail open.
+                    if ".jmcomic-jobs" in Path(file_path).resolve().parts:
+                        from core.jmcomic_jobs import get_jmcomic_jobs, owner_scope
+
+                        delivery_error = await asyncio.to_thread(
+                            get_jmcomic_jobs().delivery_error, Path(file_path), owner_scope(context),
+                        )
+                        if delivery_error:
+                            return f"❌ {delivery_error}"
+
                     fname = file_name or os.path.basename(file_path)
                     success = await platform.send_file(
                         target=target_id,

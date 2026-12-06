@@ -1385,6 +1385,14 @@ class ProactiveChatSystem:
         target = ctx.target_id if (ctx and chat_type == "group") else target_id
         platform = ctx.platform if ctx else "terminal"
 
+        # Recheck after AI generation as well: a download can start while the
+        # proactive model is composing its message.
+        from core.jmcomic_jobs import download_busy
+
+        if download_busy(target, chat_type, platform):
+            self._reject_result(target_id, result)
+            return False
+
         if not self._send_callback:
             self._reject_result(target_id, result)
             logger.info(
@@ -1601,6 +1609,18 @@ class ProactiveChatSystem:
         context = self._context_cache.get(target_id)
         if not context:
             return None
+
+        # A delegated download can outlive the reply that started it. Do not let
+        # the independent proactive poll invent a contradictory refusal while
+        # the same conversation has an active, tracked job.
+        try:
+            from core.jmcomic_jobs import download_busy
+
+            if download_busy(target_id, context.chat_type, context.platform):
+                logger.debug("[主动聊天] 跳过: 会话仍有禁漫下载任务 target=%s", target_id)
+                return None
+        except Exception as exc:
+            logger.debug("[主动聊天] 禁漫任务状态不可用: %s", exc)
 
         # Layer1: 场景感知概率衰减（上下文触发不受限，其他触发器需通过）
         scene_mult = 1.0

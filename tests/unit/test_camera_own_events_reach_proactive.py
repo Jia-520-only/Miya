@@ -85,6 +85,23 @@ def test_a_raw_camera_event_does_not_bypass_miyas_own_voice_decision(chat_system
     _clear_camera_events()
 
 
+def test_active_download_blocks_a_contradictory_proactive_reply(chat_system, monkeypatch):
+    from core.proactive_chat import ChatContext
+
+    target_id = 1523878699
+    chat_system._context_cache[target_id] = ChatContext(
+        chat_type="private", target_id=target_id, platform="weixin_ilink",
+    )
+    monkeypatch.setattr(chat_system, "_is_in_quiet_hours", lambda: False)
+    monkeypatch.setattr(chat_system, "_check_cooldown", lambda _target: True)
+    monkeypatch.setattr(chat_system, "_check_rate_limits", lambda _target: True)
+    monkeypatch.setattr("core.jmcomic_jobs.download_busy", lambda *_args: True)
+
+    result = asyncio.run(chat_system._check_and_respond_once(target_id, "继续下载"))
+
+    assert result is None
+
+
 def test_states_are_not_published_as_events():
     """A gesture is an event; "still" and "sitting" are states.
 
