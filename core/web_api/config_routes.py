@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from config.config_utils import get_text
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -62,6 +64,19 @@ def _atomic_write(path: Path, content: str) -> None:
 
 # .env 中适合在面板配置的 Key 分组（不含调试类内部变量）
 ENV_KEY_GROUPS: List[Dict[str, Any]] = [
+    {
+        "group": "Speech Studio 本地声音",
+        "keys": [{"key": "SPEECH_STUDIO_API_KEY", "label": "工作室 API Key（可选）"}],
+        "effect": "instant",
+    },
+    {
+        "group": "ASMR 云端声音",
+        "keys": [
+            {"key": "ELEVENLABS_API_KEY", "label": "ElevenLabs API Key"},
+            {"key": "MIYA_ASMR_ELEVENLABS_VOICE_ID", "label": "耳语音色编号"},
+        ],
+        "effect": "instant",
+    },
     {
         "group": "AI 模型",
         "keys": [
@@ -902,6 +917,46 @@ def save_routing(routing: Dict[str, Any]) -> Dict[str, Any]:
 # ── 通用表单（高频 JSON/YAML 配置 schema 驱动） ──────────────
 
 GENERIC_FORMS: Dict[str, Dict[str, Any]] = {
+    "speech_studio": {
+        "label": "Speech Studio 本地配音",
+        "file": "tts_config.json",
+        "format": "json",
+        "effect": "instant",
+        "hint": "工作室须保持运行。声音填写声音库名称；Higgs 使用耳语标签，Drama 3 支持表演指示。在语音合成表单选择 speech_studio 即可用于日常朗读。",
+        "fields": [
+            {"key": "engines.speech_studio.enabled", "label": "启用 Speech Studio", "type": "bool"},
+            {"key": "engines.speech_studio.base_url", "label": "本机 Base URL", "type": "str"},
+            {"key": "engines.speech_studio.voice", "label": "声音库中的声音名称", "type": "str"},
+            {"key": "engines.speech_studio.model", "label": "默认配音模型", "type": "select", "options": ["higgs", "drama3"]},
+            {"key": "engines.speech_studio.format", "label": "默认音频格式", "type": "select", "options": ["mp3", "wav"]},
+            {"key": "engines.speech_studio.speed", "label": "语速", "type": "float", "min": 0.25, "max": 4},
+            {"key": "engines.speech_studio.instructions", "label": "默认表演指示", "type": "str"},
+            {"key": "engines.speech_studio.whisper_instructions", "label": "ASMR 耳语指示", "type": "str"},
+            {"key": "engines.speech_studio.timeout_seconds", "label": "生成超时（秒）", "type": "int", "min": 10, "max": 600},
+        ],
+    },
+    "asmr": {
+        "label": "ASMR 轻声时光",
+        "file": "tts_config.json",
+        "format": "json",
+        "effect": "instant",
+        "hint": "本地耳语使用已有 GPT-SoVITS 服务，请提供同一音色的耳语参考录音及对应台词；云端 Key 在上方配置。保存后下次生成生效。",
+        "fields": [
+            {"key": "asmr.enabled", "label": "启用 ASMR", "type": "bool"},
+            {"key": "asmr.sample_rate", "label": get_text("asmr", "form", "sample_rate", default="混音采样率"), "type": "select", "options": [16000, 22050, 24000, 44100, 48000]},
+            {"key": "asmr.output_subtype", "label": get_text("asmr", "form", "output_subtype", default="WAV 输出精度"), "type": "select", "options": ["PCM_16", "PCM_24"]},
+            {"key": "asmr.peak_oversample", "label": get_text("asmr", "form", "peak_oversample", default="重建峰值检查倍率"), "type": "select", "options": [1, 4]},
+            {"key": "asmr.local_whisper.reference_audio", "label": "耳语参考音频路径（GPT-SoVITS 服务端）", "type": "str"},
+            {"key": "asmr.local_whisper.reference_text", "label": "耳语参考录音中的台词", "type": "str"},
+            {"key": "asmr.local_whisper.language", "label": "耳语语言", "type": "select", "options": ["zh", "en", "ja"]},
+            {"key": "asmr.local_whisper.speed", "label": "耳语语速", "type": "float", "min": 0.5, "max": 1.5},
+            {"key": "asmr.max_duration_seconds", "label": "作品最长秒数", "type": "int", "min": 1, "max": 300},
+            {"key": "asmr.master_gain", "label": "输出音量", "type": "float", "min": 0, "max": 1},
+            {"key": "asmr.peak_ceiling", "label": "峰值上限", "type": "float", "min": 0.1, "max": 1},
+            {"key": "asmr.elevenlabs.speech_model", "label": "云端耳语模型", "type": "str"},
+            {"key": "asmr.elevenlabs.sound_model", "label": "云端音效模型", "type": "str"},
+        ],
+    },
     "tts": {
         "label": "语音合成 (TTS)",
         "file": "tts_config.json",
@@ -910,11 +965,11 @@ GENERIC_FORMS: Dict[str, Dict[str, Any]] = {
         "hint": "保存后下一次语音合成即生效",
         "fields": [
             {"key": "enabled", "label": "启用 TTS", "type": "bool"},
-            {"key": "preferred_engine", "label": "首选引擎", "type": "select", "options": ["gpt_sovits", "api_tts"]},
+            {"key": "preferred_engine", "label": "首选引擎", "type": "select", "options": ["gpt_sovits", "speech_studio", "api_tts"]},
             {"key": "local_playback_enabled", "label": "桌面本地播放", "type": "bool"},
             {"key": "local_playback_volume", "label": "本地播放音量", "type": "float", "min": 0, "max": 1},
             {"key": "local_playback_engine", "label": "本地播放引擎", "type": "str"},
-            {"key": "qq_default_mode", "label": "QQ 默认模式", "type": "select", "options": ["text", "voice"]},
+            {"key": "qq_default_mode", "label": "全平台回复模式", "type": "select", "options": ["text", "voice"]},
             {"key": "qq_message_split", "label": "QQ 消息分段", "type": "bool"},
             {"key": "qq_max_message_length", "label": "QQ 单条最大字数", "type": "int", "min": 50, "max": 2000},
         ],

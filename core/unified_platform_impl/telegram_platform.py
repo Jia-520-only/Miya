@@ -25,6 +25,7 @@ class TelegramPlatform(MessageMixin, BasePlatform):
     """Telegram 平台"""
 
     platform_id = "telegram"
+    command_reply_via_response = True
     platform_name = "Telegram"
     health_check_interval = 30.0
 
@@ -195,6 +196,7 @@ class TelegramPlatform(MessageMixin, BasePlatform):
                     files=files if files else None,
                     images=images if images else None,
                     extra=extra,
+                    reply_target=str(chat.id),
                 )
                 if response:
                     await update.message.reply_text(response)
@@ -204,7 +206,7 @@ class TelegramPlatform(MessageMixin, BasePlatform):
 
             self._app = Application.builder().token(self._token).build()
             self._app.add_handler(CommandHandler("start", start_command))
-            self._app.add_handler(MessageHandler(~filters.COMMAND, handle_message))
+            self._app.add_handler(MessageHandler(filters.ALL, handle_message))
 
             logger.info(f"[{self.platform_id}] Bot 已初始化，开始轮询...")
 
@@ -233,6 +235,22 @@ class TelegramPlatform(MessageMixin, BasePlatform):
 
     async def _do_health_check(self) -> bool:
         return self._app is not None
+
+    async def _tts_send_voice(self, audio_path: str, text: str, **kwargs) -> bool:
+        from io import BytesIO
+
+        from core.tts.audio import encode_audio
+
+        if not self._app or not self._app.bot:
+            return False
+        data, duration = await asyncio.to_thread(encode_audio, audio_path, opus=True)
+        receipt = await self._app.bot.send_voice(
+            chat_id=kwargs["target"], voice=BytesIO(data), filename="speech.ogg", duration=round(duration),
+        )
+        if not getattr(receipt, "message_id", None):
+            return False
+        self._record_message_out()
+        return True
 
     async def _do_send_file(self, target: str, outbound_file: Any, **kwargs) -> bool:
         """Telegram 文件发送实现"""

@@ -88,6 +88,7 @@ def _build_reply_result(quote: Any) -> Optional[Dict]:
 
 
 class WeixinIlinkPlatform(MessageMixin, BasePlatform):
+    command_reply_via_response = True
     platform_id = "weixin_ilink"
     platform_name = "微信 iLink"
 
@@ -466,7 +467,7 @@ class WeixinIlinkPlatform(MessageMixin, BasePlatform):
                     elapsed = time.monotonic() - self._last_media_send_at
                     if elapsed < self._media_send_interval:
                         await asyncio.sleep(self._media_send_interval - elapsed)
-                    await self._client.send_media(
+                    receipt = await self._client.send_media(
                         peer_id=peer_id,
                         content=data,
                         kind=kind,
@@ -474,6 +475,8 @@ class WeixinIlinkPlatform(MessageMixin, BasePlatform):
                         caption=caption,
                     )
                     self._last_media_send_at = time.monotonic()
+                if not getattr(receipt, "client_id", None):
+                    return False
                 self._record_message_out()
                 logger.info(f"[{self.platform_id}] 文件已发送: {outbound_file.file_name} -> {peer_id}")
                 return True

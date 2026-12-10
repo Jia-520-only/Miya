@@ -21,6 +21,7 @@ const mainItems: NavItem[] = [
   { id: 'inbox', label: '消息收件箱', icon: '✉', path: '/inbox' },
   { id: 'mind', label: '记忆星河', icon: '◇', path: '/mind' },
   { id: 'artboard', label: '弥娅画板', icon: '⬗', path: '/artboard' },
+  { id: 'asmr', label: '轻声时光', icon: '≋', path: '/asmr' },
   { id: 'terminal', label: '终端引擎', icon: '⬡', path: '/terminal' },
   { id: 'dsh-web', label: 'DSH 工作台', icon: '◈', path: '/dsh-web' },
   { id: 'earth', label: '地球online', icon: '◎', path: '/earth' },

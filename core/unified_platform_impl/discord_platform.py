@@ -22,6 +22,7 @@ class DiscordPlatform(MessageMixin, BasePlatform):
     """Discord 平台"""
 
     platform_id = "discord"
+    command_reply_via_response = True
     platform_name = "Discord"
     health_check_interval = 30.0
 
@@ -125,6 +126,8 @@ class DiscordPlatform(MessageMixin, BasePlatform):
                     files=files if files else None,
                     images=images if images else None,
                     extra=extra if extra else None,
+                    reply_target=str(message.channel.id),
+                    reply_target_type="channel",
                 )
                 if response:
                     await message.reply(response)
@@ -179,12 +182,12 @@ class DiscordPlatform(MessageMixin, BasePlatform):
             if outbound_file.is_local and outbound_file.file_path:
                 with open(outbound_file.file_path, "rb") as f:
                     discord_file = discord.File(f, filename=outbound_file.file_name)
-                    await channel.send(file=discord_file, content=caption or None)
+                    receipt = await channel.send(file=discord_file, content=caption or None)
             elif outbound_file.is_bytes and outbound_file.file_data:
                 from io import BytesIO
 
                 discord_file = discord.File(BytesIO(outbound_file.file_data), filename=outbound_file.file_name)
-                await channel.send(file=discord_file, content=caption or None)
+                receipt = await channel.send(file=discord_file, content=caption or None)
             elif outbound_file.is_url:
                 return await self.send_file_from_url(
                     target, outbound_file.metadata.get("url", ""), file_name=outbound_file.file_name, caption=caption
@@ -193,6 +196,8 @@ class DiscordPlatform(MessageMixin, BasePlatform):
                 logger.warning(f"[{self.platform_id}] 无效的 OutboundFile: source={outbound_file.source}")
                 return False
 
+            if not getattr(receipt, "id", None):
+                return False
             self._record_message_out()
             logger.info(f"[{self.platform_id}] 文件已发送: {outbound_file.file_name} -> channel={target}")
             return True

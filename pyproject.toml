@@ -97,6 +97,7 @@ network = [
 ]
 
 tts = [
+    "scipy>=1.10.0,<2.0.0",
     "edge-tts>=6.1.0,<8.0.0",
     "funasr-onnx>=0.1.0",
     "simpleaudio>=1.0.4; python_version < '3.12'",

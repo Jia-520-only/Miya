@@ -84,6 +84,7 @@ data/cognition_cache.db
 data/downloads/
 data/emoji/user_uploaded/
 data/singing/
+data/asmr/
 data/singing_input/
 data/auth/
 data/blog/
@@ -119,6 +120,7 @@ dmypy.json
 tmp/
 temp/
 .backup/
+.codex-preview/
 
 # OS
 Thumbs.db

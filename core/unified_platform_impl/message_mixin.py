@@ -35,6 +35,7 @@ class MessageMixin:
 
     _miya_core: Any = None
     platform_id: str = ""
+    tts_delivery_in_adapter: bool = False
 
     def set_miya_core(self, miya):
         self._miya_core = miya
@@ -183,6 +184,8 @@ class MessageMixin:
         images: Optional[List[Any]] = None,
         on_reply_ready: Callable[[Any, dict], None] | None = None,
         appearance_receipt: ExternalAppearanceReceipt | None = None,
+        reply_target: str = "",
+        reply_target_type: str = "",
     ) -> str | None:
         """
         将平台消息路由到 DecisionHub 并返回响应
@@ -363,9 +366,17 @@ class MessageMixin:
                     if response and response.strip():
                         on_reply_ready(miya.decision_hub, mlink_msg.content)
                     return response
-                # TTS 本地播放 (fire-and-forget, 所有平台)
-                if response and self._tts_should_local():
-                    asyncio.ensure_future(self._tts_play_response(response))
+                # Adapters with a native reply receipt (QQ) deliver there. Others
+                # share this boundary, keeping the original platform target IDs.
+                if response and not self.tts_delivery_in_adapter:
+                    _, voice_sent = await self._tts_process(
+                        response,
+                        target=reply_target or group_id or user_id,
+                        message_type=reply_target_type or message_type,
+                    )
+                    if voice_sent:
+                        asyncio.ensure_future(self._after_route(content, response, user_id))
+                        return ""
                 # 副作用 (fire-and-forget)
                 asyncio.ensure_future(self._after_route(content, response or "", user_id))
                 return response  # None → 不回复, 空字符串 → 平台自行兜底
@@ -525,33 +536,35 @@ class MessageMixin:
 
     # ============ TTS 通用处理 ============
 
-    _tts_cache: Dict[str, str] = {}  # text_hash → audio_path, 短 TTL 缓存
-
     def _tts_should_voice(self) -> bool:
         """是否应发送语音到平台（仅支持语音的平台）"""
         try:
-            import json
+            from core.tts.engine_router import _load_config, voice_reply_enabled
 
-            with open("config/tts_config.json", "r", encoding="utf-8") as f:
-                c = json.load(f)
-            return c.get("enabled", False) and c.get("qq_default_mode") == "voice"
+            return voice_reply_enabled(_load_config())
         except Exception:
             return False
 
     def _tts_should_local(self) -> bool:
         """是否应本地电脑播放"""
         try:
-            import json
+            from core.tts.engine_router import _load_config
 
-            with open("config/tts_config.json", "r", encoding="utf-8") as f:
-                c = json.load(f)
+            c = _load_config()
             return c.get("local_playback_enabled", False)
         except Exception:
             return False
 
     def _tts_platform_supports_voice(self) -> bool:
         """当前平台是否支持发送语音消息"""
-        return self.platform_id in ("aiocqhttp", "qqofficial")
+        from core.unified_platform.base import BasePlatform
+
+        native_sender = getattr(type(self), "_tts_send_voice", None)
+        file_sender = getattr(type(self), "_do_send_file", None)
+        return bool(
+            native_sender is not MessageMixin._tts_send_voice
+            or (file_sender is not None and file_sender is not BasePlatform._do_send_file)
+        )
 
     async def _tts_process(self, text: str, **send_kwargs) -> tuple[str | None, bool]:
         """
@@ -574,68 +587,57 @@ class MessageMixin:
 
             audio_path = await synthesize(text)
         except Exception as e:
-            logger.debug(f"[{self.platform_id}] TTS 合成失败: {e}")
+            logger.warning(f"[{self.platform_id}] TTS 合成失败: {e}")
             return None, False
 
         if not audio_path:
             return None, False
 
-        sent = False
-        if should_voice:
-            try:
-                sent = await self._tts_send_voice(audio_path, text, **send_kwargs)
-            except Exception as e:
-                logger.warning(f"[{self.platform_id}] TTS 语音发送失败: {e}")
+        import shutil
+        import tempfile
+        from pathlib import Path
 
-        if should_local:
-            _set_live2d_state("talking")
+        sent = False
+        # The router's temporary source has a cleanup timer. Own a copy until
+        # uploads and any queued local playback have both finished.
+        with tempfile.TemporaryDirectory(prefix="miya-tts-delivery-") as directory:
+            owned = Path(directory) / Path(audio_path).name
             try:
-                await self._tts_play_local(audio_path)
-            finally:
-                _set_live2d_state("idle")
+                await asyncio.to_thread(shutil.copyfile, audio_path, owned)
+            except OSError as exc:
+                logger.warning("[%s] TTS audio unavailable: %s", self.platform_id, exc)
+                return None, False
+            if should_voice:
+                try:
+                    sent = await self._tts_send_voice(str(owned), text, **send_kwargs)
+                except Exception as e:
+                    logger.warning(f"[{self.platform_id}] TTS 语音发送失败: {e}")
+
+            if should_local:
+                _set_live2d_state("talking")
+                try:
+                    await self._tts_play_local(str(owned))
+                except Exception as exc:
+                    logger.warning("[%s] TTS local playback failed: %s", self.platform_id, exc)
+                finally:
+                    _set_live2d_state("idle")
 
         return audio_path, sent
 
     async def _tts_send_voice(self, audio_path: str, text: str, **kwargs) -> bool:
-        """发送语音到平台，子类可覆写"""
-        return False
+        """Platforms without a native voice sender use a playable attachment."""
+        return await self.send_file_to_target(
+            target=str(kwargs["target"]),
+            file_path=audio_path,
+            message_type=kwargs.get("message_type", "private"),
+        )
 
     async def _tts_play_local(self, audio_path: str):
         """本地电脑播放（子进程隔离，避免 simpleaudio 崩溃拖垮主进程）"""
-        try:
-            from core.audio_player import start_audio_subprocess
+        from core.audio_player import play_audio_file
+        from core.tts.engine_router import _load_config
 
-            proc = start_audio_subprocess(audio_path)
-            if proc is not None:
-                await asyncio.to_thread(proc.join)
-        except ImportError:
-            logger.debug("audio_player 不可用，跳过本地播放")
-        except Exception as e:
-            logger.debug(f"本地播放异常: {e}")
-
-    async def _tts_play_response(self, text: str):
-        """TTS 本地播放响应 (fire-and-forget, 所有平台共享)"""
-        # 支持语音的平台自己处理本地播放（发送语音后直接播同一文件）
-        if self._tts_should_voice() and self._tts_platform_supports_voice():
-            return
-
-        try:
-            from core.tts.engine_router import synthesize
-
-            logger.info(f"[{self.platform_id}] TTS 本地合成中... ({len(text)} chars)")
-            audio_path = await synthesize(text)
-            if audio_path:
-                logger.info(f"[{self.platform_id}] TTS 本地播放中...")
-                _set_live2d_state("talking")
-                try:
-                    await self._tts_play_local(audio_path)
-                finally:
-                    _set_live2d_state("idle")
-                logger.info(f"[{self.platform_id}] TTS 本地播放完成")
-            else:
-                logger.warning(f"[{self.platform_id}] TTS 合成返回空路径")
-        except Exception as e:
-            logger.warning(f"[{self.platform_id}] TTS 本地播放失败: {e}")
+        await play_audio_file(audio_path, float(_load_config().get("local_playback_volume", 1.0)))
 
 
 def _command_target_id(platform: Any, target: Any) -> Any:

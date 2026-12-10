@@ -5569,6 +5569,7 @@ class DecisionHub:
                 "edge_tts": "Edge TTS",
                 "gpt_sovits": "GPT-SoVITS 遐蝶",
                 "api_tts": "API 云端 TTS",
+                "speech_studio": "Speech Studio 本地配音",
             }
             messages.append(f"已切换到语音模式 ({engine_names.get(engine, engine)})")
         elif is_text:
@@ -5595,6 +5596,8 @@ class DecisionHub:
                 "edge": "edge_tts",
                 "sovits": "gpt_sovits",
                 "api": "api_tts",
+                "studio": "speech_studio",
+                "speech_studio": "speech_studio",
             }
             if not cmd or cmd in ("status", "状态"):
                 current = config.get("preferred_engine", "edge_tts")
@@ -5602,6 +5605,7 @@ class DecisionHub:
                     "edge_tts": "Edge TTS (免费，微软晓晓)",
                     "gpt_sovits": "GPT-SoVITS (遐蝶音色，需本地服务)",
                     "api_tts": "API 云端 (OpenAI TTS)",
+                    "speech_studio": "Speech Studio 本地配音",
                 }
                 local_eng = config.get("local_playback_engine", current)
                 save_audio = config.get("save_audio", False)
@@ -5609,9 +5613,9 @@ class DecisionHub:
                 lines = [
                     "【TTS 状态】",
                     "",
-                    f"QQ 引擎: {display.get(current, current)}",
+                    f"回复引擎: {display.get(current, current)}",
                     f"本地播放引擎: {display.get(local_eng, local_eng)}",
-                    f"QQ 模式: {config.get('qq_default_mode', 'text')}",
+                    f"全平台模式: {config.get('qq_default_mode', 'text')}",
                     f"本地播放: {'开' if config.get('local_playback_enabled') else '关'}",
                     f"音频存档: {'开' if save_audio else '关'} ({save_dir})",
                 ]
@@ -5635,7 +5639,7 @@ class DecisionHub:
             else:
                 engine_key = engine_names.get(cmd)
                 if not engine_key:
-                    return f"未知引擎: {cmd}。可用: edge / sovits / api / save / status"
+                    return f"未知引擎: {cmd}。可用: edge / sovits / studio / api / save / status"
 
                 config["preferred_engine"] = engine_key
                 changed = True
@@ -5648,6 +5652,7 @@ class DecisionHub:
                     "edge_tts": "Edge TTS (免费)",
                     "gpt_sovits": "GPT-SoVITS 遐蝶",
                     "api_tts": "API 云端 TTS",
+                    "speech_studio": "Speech Studio 本地配音",
                 }
                 messages.append(f"TTS 引擎已切换: {display.get(engine_key, engine_key)}，已自动开启语音模式")
 

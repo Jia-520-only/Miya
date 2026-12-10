@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 from .manager import TTSRegistry
 from .providers import APITTSEngine, GPTSoviTSEngine, SystemTTSEngine
+from .speech_studio import SpeechStudioEngine
 
 try:
     from mlink.message import FlowType, Message, MessageType
@@ -58,7 +59,11 @@ class TTSNet:
         api_tts = APITTSEngine()
         self.registry.register_engine(api_tts, is_default=False)
 
-        logger.info("TTS engines registered: gpt_sovits, system_tts, api_tts")
+        studio = SpeechStudioEngine()
+        studio.initialize({})
+        self.registry.register_engine(studio, is_default=False)
+
+        logger.info("TTS engines registered: gpt_sovits, system_tts, api_tts, speech_studio")
 
     def _register_to_mlink(self):
         """注册到M-Link"""

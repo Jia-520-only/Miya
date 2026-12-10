@@ -21,6 +21,7 @@ const router = createRouter({
     { path: '/observatory', component: () => import('@/views/MiyaObservatoryView.vue') },
     { path: '/dsh-web', component: () => import('@/views/DshWebView.vue') },
     { path: '/artboard', component: () => import('@/views/ArtboardView.vue') },
+    { path: '/asmr', component: () => import('@/views/AsmrView.vue') },
     { path: '/hub', component: () => import('@/views/HubView.vue') },
     { path: '/community', component: () => import('@/views/CommunityView.vue') },
     { path: '/earth', component: () => import('@/views/EarthOnlineView.vue') },

@@ -76,6 +76,7 @@ class DesktopReplies:
             "platform": "desktop", "message_type": "private",
             "session_id": scope["session_id"], "user_id": scope["user_id"],
             "content": perception["content"], "response": response,
+            "_tts_client_playback": perception.get("_tts_client_playback", False),
             "message_id": reply_id, "reply_to_message_id": scope["request_id"],
             "_meta": {
                 "source": "desktop_turn", "source_message_id": reply_id,

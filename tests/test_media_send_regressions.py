@@ -329,6 +329,31 @@ async def test_lark_uses_file_api_for_arbitrary_private_files(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_lark_tts_uses_opus_audio_and_original_chat_target(monkeypatch, tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    _, _, _, LarkPlatform, _ = _load_media_platform_types()
+    client, image, file, message = _fake_lark_client()
+    _patch_lark_client(monkeypatch, client)
+    platform = LarkPlatform({"app_id": "app", "app_secret": "secret"})
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(platform, "_ensure_online", AsyncMock(return_value=True))
+    path = tmp_path / "voice.wav"
+    sf.write(path, np.zeros(2400), 24000)
+    assert await platform._tts_send_voice(str(path), "hello", target="private-chat-id", message_type="channel")
+    assert not image.calls
+    assert file.calls[0].request_body.file_type == "opus"
+    assert file.calls[0].request_body.file.getvalue().startswith(b"OggS")
+    assert len(message.calls) == 1
+    request = message.calls[0]
+    assert request.receive_id_type == "chat_id"
+    assert request.request_body.receive_id == "private-chat-id"
+    assert request.request_body.msg_type == "audio"
+
+
+@pytest.mark.anyio
 async def test_weixin_media_transport_uses_configured_large_upload_timeout():
     _, _, _, _, WeixinIlinkPlatform = _load_media_platform_types()
 

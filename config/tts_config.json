@@ -1,12 +1,12 @@
 {
   "enabled": true,
   "qq_default_mode": "text",
-  "preferred_engine": "gpt_sovits",
+  "preferred_engine": "speech_studio",
   "qq_message_split": true,
   "qq_max_message_length": 200,
   "local_playback_enabled": false,
   "local_playback_volume": 1.0,
-  "local_playback_engine": "gpt_sovits",
+  "local_playback_engine": "speech_studio",
   "streaming_enabled": false,
   "smart_tts_enabled": false,
   "save_audio": false,
@@ -58,6 +58,126 @@
         "female": "alloy",
         "neutral": "nova"
       }
+    },
+    "speech_studio": {
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8797/v1",
+      "model": "higgs",
+      "voice": "开心作为助讲的风堇小姐真是那刻夏老师的克星呀",
+      "format": "mp3",
+      "speed": 1.0,
+      "instructions": "",
+      "whisper_instructions": "Speak in a very soft, intimate whisper, calmly and slowly. No music or background sounds.",
+      "whisper_prefixes": {
+        "higgs": "<|style:whispering|>",
+        "drama3": "[whisper]"
+      },
+      "timeout_seconds": 240,
+      "max_audio_bytes": 33554432
+    }
+  },
+  "asmr": {
+    "enabled": true,
+    "sample_rate": 48000,
+    "output_subtype": "PCM_24",
+    "peak_oversample": 4,
+    "speech": {
+      "sentence_boundaries": "。！？!?；;",
+      "closing_quotes": "”’\"』」）)",
+      "max_segments": 8,
+      "max_total_segments": 24,
+      "join_fade_seconds": 0.008,
+      "cache_enabled": true,
+      "min_motion_gap_seconds": 0.25
+    },
+    "detail_control": {
+      "cutoff_hz": 4500,
+      "threshold_dbfs": -36,
+      "ratio_threshold": 0.55,
+      "max_reduction_db": 3,
+      "window_seconds": 0.01,
+      "smooth_seconds": 0.02
+    },
+    "gestures": {
+      "min_pause_seconds": 0.35,
+      "max_pause_seconds": 0.9
+    },
+    "hrtf": {
+      "enabled": true,
+      "dataset_dir": "assets/asmr/hrtf/mit_kemar_diffuse"
+    },
+    "near_ear": {
+      "max_itd_ms": 0.6,
+      "lateral_strength": 0.82,
+      "shadow_cutoff_hz": 2200,
+      "shadow_mix": 0.7,
+      "far_gain": 0.6,
+      "crossing_retreat": 0.65,
+      "approach_seconds": 0.65,
+      "withdraw_seconds": 0.9
+    },
+    "workbench": {
+      "gap_seconds": 1.2,
+      "effect_mix": 0.35,
+      "speed": 0.9,
+      "delivery_profile": "companion",
+      "phrasing": "sentences",
+      "sentence_gap_seconds": 0.65,
+      "sentence_motion": "sentence_gaps",
+      "detail_control": false,
+      "sample_playback": "gestures",
+      "delivery_profiles": [
+        {"id": "custom"},
+          {"id": "natural", "speed": 1.0, "phrasing": "continuous", "sentence_motion": "continuous"},
+          {"id": "breath", "speed": 0.95, "phrasing": "sentences", "sentence_gap_seconds": 0.2, "sentence_motion": "continuous"},
+          {"id": "companion", "speed": 0.9, "phrasing": "sentences", "sentence_gap_seconds": 0.65, "sentence_motion": "sentence_gaps"},
+          {"id": "soft", "speed": 0.9, "phrasing": "sentences", "sentence_gap_seconds": 0.4, "sentence_motion": "continuous"},
+          {"id": "alternating", "speed": 0.9, "phrasing": "sentences", "sentence_gap_seconds": 0.4, "sentence_motion": "sentence_gaps"},
+          {"id": "sleep", "speed": 0.82, "phrasing": "sentences", "sentence_gap_seconds": 1.0, "sentence_motion": "sentence_gaps"}
+      ],
+      "pan_curve": "linger",
+      "stereo_mode": "preserve",
+      "spatial_mode": "near_ear",
+      "proximity": 0.85,
+      "follow_previous_motion": true,
+      "vary": true,
+      "layout": "alternating",
+      "scenes": [
+        {"id": "free"},
+        {"id": "whisper", "mode": "whisper", "position": "sweep", "gap_seconds": 2.0},
+        {"id": "brush", "mode": "effects", "effect": "brush", "seconds": 10, "repeats": 6, "position": "sweep", "gap_seconds": 1.2},
+        {"id": "mixed", "mode": "mixed", "effect": "brush", "seconds": 8, "position": "sweep", "layout": "underlay", "gap_seconds": 1.5}
+      ]
+    },
+    "max_duration_seconds": 300,
+    "max_clips": 24,
+    "max_text_length": 1200,
+    "max_audio_bytes": 33554432,
+    "generation_timeout_seconds": 600,
+    "provider_timeout_seconds": 120,
+    "master_gain": 0.65,
+    "peak_ceiling": 0.85,
+    "fade_seconds": 0.04,
+    "storage_dir": "data/asmr",
+    "local_whisper": {
+      "reference_audio": "",
+      "reference_text": "",
+      "language": "zh",
+      "speed": 0.85
+    },
+    "elevenlabs": {
+      "api_url": "https://api.elevenlabs.io/v1",
+      "voice_id": "",
+      "speech_model": "eleven_v3",
+      "sound_model": "eleven_text_to_sound_v2",
+      "whisper_tag": "[whispers]",
+      "prompt_influence": 0.5
+    },
+    "effect_prompts": {
+      "tap": "ASMR, close microphone, delicate slow fingernail tapping on wood, quiet room, isolated sound, no speech, no music",
+      "brush": "ASMR, soft makeup brush sweeping slowly over a microphone, fine bristle texture, quiet room, isolated sound, no speech, no music",
+      "rub": "ASMR, gentle slow fabric rubbing close to microphone, soft detailed friction texture, quiet room, isolated sound, no speech, no music",
+      "ear_cleaning": "ASMR, very gentle simulated ear cleaning with a soft cotton swab around a binaural microphone, delicate close textured rustling, no speech, no music"
     }
   }
 }

@@ -113,6 +113,13 @@ class WebAPI:
     def _include_extra_routers(self):
         """添加健康监控 / 资源管理 / MiyaWebUI 管理路由"""
         try:
+            from .asmr_routes import ASMRRoutes
+
+            self.asmr_routes = ASMRRoutes()
+            self.router.include_router(self.asmr_routes.get_router())
+        except Exception as e:
+            logger.warning(f"[WebAPI] 添加 ASMR 路由失败: {e}")
+        try:
             from core.health_monitor import router as health_router
 
             self.router.include_router(health_router)
@@ -1320,13 +1327,11 @@ class WebAPI:
             if not audio_path:
                 return
 
-            from core.audio_player import play_audio_isolated
+            from core.audio_player import play_audio_file
 
-            play_audio_isolated(audio_path)
-        except ImportError:
-            pass
-        except Exception:
-            pass
+            await play_audio_file(audio_path)
+        except Exception as exc:
+            logger.warning("[TTS] Local playback failed: %s", exc)
 
     def get_router(self):
         """获取 API 路由器"""

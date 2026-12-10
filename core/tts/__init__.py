@@ -48,6 +48,7 @@ from .providers import (
 
 # M-Link网络集成
 from .subnet import TTSNet
+from .speech_studio import SpeechStudioEngine
 
 # 工具函数
 from .utils import (
@@ -65,6 +66,7 @@ __all__ = [
     "APITTSEngine",
     "SystemTTSEngine",
     "GPTSoviTSEngine",
+    "SpeechStudioEngine",
     # 工具函数
     "filter_text",
     "split_text_for_qq",

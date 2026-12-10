@@ -374,6 +374,56 @@ def test_form_secret_masked_and_placeholder_skip(tmp_path, monkeypatch):
     assert data["engines"]["api_tts"]["api_key"] == "sk-brand-new"
 
 
+def test_voice_forms_share_tts_config_and_reload_without_overwriting_siblings(form_files, monkeypatch):
+    from core.asmr import service as asmr_service
+    from core.tts import speech_studio
+
+    path = form_files / "tts_config.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["engines"] = {
+        "gpt_sovits": {"enabled": True, "reference_text": "原有参考台词"},
+        "speech_studio": {"enabled": True, "voice": "原有音色", "whisper_prefixes": {"higgs": "<|style:whispering|>"}},
+    }
+    data["asmr"] = {
+        "enabled": True,
+        "sample_rate": 24000,
+        "max_duration_seconds": 300,
+        "max_clips": 24,
+        "master_gain": 0.65,
+        "peak_ceiling": 0.85,
+        "fade_seconds": 0.04,
+        "max_audio_bytes": 33554432,
+        "local_whisper": {"reference_text": "耳语台词", "speed": 0.85},
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(speech_studio, "CONFIG_PATH", path)
+    monkeypatch.setattr(asmr_service, "ROOT", form_files.parent)
+
+    forms = {form["id"]: form for form in cr.get_forms_overview()}
+    studio_fields = {field["key"]: field["value"] for field in forms["speech_studio"]["fields"]}
+    asmr_fields = {field["key"]: field["value"] for field in forms["asmr"]["fields"]}
+    assert studio_fields["engines.speech_studio.voice"] == "原有音色"
+    assert asmr_fields["asmr.local_whisper.reference_text"] == "耳语台词"
+
+    cr.save_form_values("speech_studio", {"engines.speech_studio.enabled": False, "engines.speech_studio.voice": "新音色"})
+    cr.save_form_values("asmr", {"asmr.enabled": False, "asmr.local_whisper.speed": 0.9})
+    cr.save_form_values("tts", {"preferred_engine": "speech_studio"})
+    data["engines"]["speech_studio"].update(enabled=False, voice="新音色")
+    data["asmr"]["enabled"] = False
+    data["asmr"]["local_whisper"]["speed"] = 0.9
+    data["preferred_engine"] = "speech_studio"
+    assert json.loads(path.read_text(encoding="utf-8")) == data
+    assert speech_studio.load_config() == data["engines"]["speech_studio"]
+    assert asmr_service.load_config() == data["asmr"]
+
+    # A later save must reach both readers without recreating separate files.
+    cr.save_form_values("speech_studio", {"engines.speech_studio.voice": "再次换音色"})
+    cr.save_form_values("asmr", {"asmr.max_duration_seconds": 90})
+    assert speech_studio.load_config()["voice"] == "再次换音色"
+    assert asmr_service.load_config()["max_duration_seconds"] == 90
+    assert {file.name for file in form_files.glob("*.json")} == {"tts_config.json"}
+
+
 # ── 管理账号 ──
 
 def test_superadmins_roundtrip(permissions_file):

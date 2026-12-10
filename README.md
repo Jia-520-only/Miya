@@ -51,6 +51,10 @@
 
 Electron + Vue 3 桌面应用，内嵌 Live2D 独立透明窗口。她会根据情绪变换表情、切换动作、更换装扮。四种窗口模式（经典 / 悬浮球 / 紧凑 / 全屏），系统托盘驻留，全局快捷键唤醒。
 
+### 轻声时光
+
+ASMR 工作台支持耳语、纯音效和混合音频制作，提供左右耳移动、素材导入、试听与 WAV 下载。本地耳语支持 [Speech Studio](docs/SPEECH_STUDIO.md) 和 GPT-SoVITS，云端保留 ElevenLabs 语音与音效适配；Speech Studio 的 Higgs 已完成本机生成验证，耳语听感需试听确认。使用与配置见 [ASMR 轻声时光](docs/ASMR.md)。
+
 ### 双手
 
 DeepSeek Harness（DSH，DeepSeek 官方开源 agent harness，以 git submodule 嵌入于 `deepseek-harness/`）作为执行层，内置文件读写/搜索、bash/pwsh 命令、代码分析、子代理、技能、工作流等工具，通过 MCP 协议与守护进程双向通信——大脑想做什么，双手就去执行。当前 `.mcp.json` 保留 `miya-mineradio`（音乐遥控，27 工具）；人格、情绪、记忆和 Spine 状态统一由弥娅主程序维护。另有通过 MCPManager 自动发现的服务模块（AI 绘画、DSH 任务执行、代码运行器、数据库操作、文件系统、游戏伴侣、记忆存储、社区论坛、计算机控制、屏幕视觉、VAM 桥接、网页搜索等），详见 `docs/MCP.md`。

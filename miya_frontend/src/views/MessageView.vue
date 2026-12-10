@@ -13,7 +13,7 @@ import { CONFIG } from '@/utils/config'
 import { proxySetSoulEmotion, proxySetState } from '@/utils/live2dProxy'
 import { activeTabId, CURRENT_SESSION_ID, formatRelativeTime, getActiveTab, latestEmotion, loadCurrentSession, MESSAGES, newSession, saveMessages, switchSession } from '@/utils/session'
 import { buildEmotionColorMap } from '@/utils/emotionColors'
-import { isPlaying, stop as stopTTS } from '@/utils/tts'
+import { isPlaying, queueSpeak, stop as stopTTS } from '@/utils/tts'
 import { setMessageViewExpanded } from '@/utils/uiState'
 import { apiUrl } from '@/utils/api-url'
 import { useCameraVision } from '@/utils/cameraVision'
@@ -36,6 +36,25 @@ const canDrawForAppearance = Boolean(window.appearanceWindow?.showAuthorized)
 const showChatArt = ref(false)
 const showCreativeLibrary = ref(false)
 const ttsEnabled = ref(localStorage.getItem('ttsEnabled') !== 'false')
+const pendingSpeech = new Map<string, { sessionId: string, text: string }>()
+
+async function speakReply(text: string, sessionId: string) {
+  if (!ttsEnabled.value || sessionId !== (CURRENT_SESSION_ID.value || 'default')
+    || document.visibilityState !== 'visible') {
+    return
+  }
+  try {
+    const response = await fetch(apiUrl('/tts/settings'))
+    if (!response.ok)
+      throw new Error(`TTS settings: ${response.status}`)
+    const settings = await response.json()
+    if (settings.enabled && ttsEnabled.value && sessionId === (CURRENT_SESSION_ID.value || 'default')
+      && document.visibilityState === 'visible') {
+      queueSpeak(text, settings.volume)
+    }
+  }
+  catch (error) { console.error('[TTS] Automatic reply playback failed:', error) }
+}
 let lastAppliedMemoryHash = ''
 const cameraVision = useCameraVision()
 const { canCaptureWindow, canListWindows, companionSessionId, companionBusy } = useScreenCompanion()
@@ -106,6 +125,7 @@ watch(allowMiyaAutonomousDrawing, () => {
 }, { flush: 'sync' })
 
 function resetAppearanceContext(active: boolean) {
+  pendingSpeech.clear()
   if (appearanceContext)
     void window.appearanceWindow?.endFollowContext?.().catch(() => {})
   pendingAppearance = undefined
@@ -116,6 +136,10 @@ function resetAppearanceContext(active: boolean) {
 }
 
 function followDisplayedReply(receipt: DesktopDisplayReceipt, expression?: AppearanceFollowChoice) {
+  const speech = pendingSpeech.get(receipt.replyId)
+  pendingSpeech.delete(receipt.replyId)
+  if (speech)
+    void speakReply(speech.text, speech.sessionId)
   void startReplyDrawing(receipt)
   if (pendingAppearance?.replyId !== receipt.replyId)
     return
@@ -344,6 +368,7 @@ async function chatStreamInternal({ content, options, target, sessionId, shareId
       message: content,
       session_id: sessionId,
       platform: 'desktop',
+      tts_playback: 'client',
       user_id: CONFIG.value.ui?.owner_id || '1523878699',
       usg_id: userId,
       ...(canCaptureWindow ? { screen_companion_session_id: shareId } : {}),
@@ -393,6 +418,7 @@ async function chatStreamInternal({ content, options, target, sessionId, shareId
       if (followOffer && inFollowContext())
         pendingAppearance = { replyId: res.reply_id, ticket: followOffer.ticket }
       message.desktopReceipt = { sessionId, replyId: res.reply_id, state: 'pending' }
+      pendingSpeech.set(res.reply_id, { sessionId, text: message.content })
       const expiresIn = res.screen_companion_invitation?.expires_in_ms
       if (canChooseCompanion && Number.isFinite(expiresIn) && expiresIn > 0)
         message.companionInvitation = { expiresAt: Date.now() + Math.min(expiresIn, 120_000) }
@@ -411,7 +437,11 @@ async function chatStreamInternal({ content, options, target, sessionId, shareId
       if (target === MESSAGES.value) applySoulToMessage(soulRaw, message)
       else message.soulData = normalizeSoulPayload(soulRaw)
     }
-    if (!usesDisplayReceipts && target === MESSAGES.value) fetchSoulData(0, message)
+    if (!usesDisplayReceipts && target === MESSAGES.value) {
+      fetchSoulData(0, message)
+      await nextTick()
+      void speakReply(message.content, sessionId)
+    }
   }
   catch (error: any) {
     message.role = 'info'
@@ -595,6 +625,9 @@ onBeforeUnmount(() => {
 
 useEventListener('token', scrollToBottom)
 useEventListener('miya-chat-rendered', scrollToBottom)
+useEventListener(window, 'miya-tts-error', (event: Event) => {
+  MESSAGES.value.push({ role: 'info', content: String((event as CustomEvent).detail), localOnly: true })
+})
 
 // ── Session history ──
 const showHistory = ref(false)

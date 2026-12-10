@@ -149,6 +149,7 @@ def _detect_qqofficial_reply(msg: Any) -> tuple:
 class QQOfficialPlatform(MessageMixin, BasePlatform):
     """QQ 官方机器人平台"""
 
+    tts_delivery_in_adapter = True
     platform_id = "qqofficial"
     platform_name = "QQ 官方机器人"
     health_check_interval = 30.0
@@ -545,6 +546,8 @@ class QQOfficialPlatform(MessageMixin, BasePlatform):
             if response:
                 # 频道及频道私信保留 botpy 的原事件回复方法。
                 if kind in {"channel", "direct"}:
+                    if self._tts_should_local():
+                        await self._tts_process(response, target=target, kind=kind)
                     for chunk in self._split_long_line(response, 500):
                         await msg.reply(content=chunk)
                 elif not await self._tts_process_and_send_qqofficial(

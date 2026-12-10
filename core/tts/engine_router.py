@@ -8,6 +8,7 @@ import logging
 import os
 import tempfile
 from datetime import datetime
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -17,12 +18,17 @@ _CLEANUP_QUEUE: list[str] = []
 def _load_config():
     import json
 
-    config_path = "config/tts_config.json"
+    config_path = Path(__file__).resolve().parents[2] / "config/tts_config.json"
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return {}
+
+
+def voice_reply_enabled(config: dict) -> bool:
+    """The legacy qq_default_mode setting now applies to every reply platform."""
+    return bool(config.get("enabled", False) and config.get("qq_default_mode") == "voice")
 
 
 def _schedule_cleanup(path: str, delay: float = 30.0):
@@ -47,16 +53,30 @@ def _schedule_cleanup(path: str, delay: float = 30.0):
 
 
 async def synthesize(
-    text: str, engine: str = None, voice: str = None, speed: float = None, fmt: str = None
+    text: str,
+    engine: str = None,
+    voice: str = None,
+    speed: float = None,
+    fmt: str = None,
+    instructions: str = None,
+    model: str = None,
 ) -> str | None:
     """合成语音 → 返回文件路径，失败返回 None
 
-    voice/speed/fmt 为请求级覆盖（仅 edge_tts 引擎生效），
+    voice/speed/fmt 为请求级覆盖（edge_tts / speech_studio 生效），
     用于 Web API 等需要临时覆盖配置参数的场景。
     """
     config = _load_config()
     if not engine:
         engine = config.get("preferred_engine", "edge_tts")
+    if engine == "speech_studio":
+        # Keep an explicit local selection: failures must not trigger a cloud fallback.
+        path = await _synthesize_speech_studio(text, voice, speed, fmt, instructions, model)
+        if config.get("save_audio", False):
+            _archive_audio(path, text, config)
+        else:
+            _schedule_cleanup(path, 30.0)
+        return path
     try:
         if engine == "gpt_sovits":
             path = await _synthesize_gpt_sovits(config, text)
@@ -83,6 +103,19 @@ async def synthesize(
         _schedule_cleanup(path, 30.0)
 
     return path
+
+
+async def _synthesize_speech_studio(text, voice=None, speed=None, fmt=None, instructions=None, model=None):
+    from core.tts.speech_studio import load_config, synthesize_audio
+
+    studio = load_config()
+    fmt = fmt or studio["format"]
+    data = await synthesize_audio(
+        text, config=studio, voice=voice, speed=speed, fmt=fmt, instructions=instructions, model=model
+    )
+    with tempfile.NamedTemporaryFile(suffix=f".{fmt}", delete=False) as tmp:
+        tmp.write(data)
+        return tmp.name
 
 
 def _archive_audio(audio_path: str, text: str, config: dict):

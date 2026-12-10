@@ -18,6 +18,7 @@ const cards: HubCard[] = [
   { id: 'inbox', icon: '✉', title: '消息收件箱', desc: '跨平台消息总览', path: '/inbox', color: '#60a5fa' },
   { id: 'mind', icon: '◇', title: '记忆星河', desc: '3D 认知可视化图谱', path: '/mind', color: '#c084fc', size: 'tall' },
   { id: 'artboard', icon: '⬡', title: '弥娅画板', desc: 'AI 绘画创作工具', path: '/artboard', color: '#f472b6' },
+  { id: 'asmr', icon: '≋', title: '轻声时光', desc: 'ASMR 耳语 · 音效 · 声音收藏', path: '/asmr', color: '#92b5c9' },
   { id: 'terminal', icon: '▷', title: '终端引擎', desc: 'DSH TUI 交互终端', path: '/terminal', color: '#38bdf8' },
   { id: 'dsh-web', icon: '◈', title: 'DSH 工作台', desc: 'DSH 网页智能体界面', path: '/dsh-web', color: '#34d399' },
   { id: 'config', icon: '❖', title: '灵魂调谐', desc: '人格配置 · 模型切换', path: '/config', color: '#a5b4fc' },

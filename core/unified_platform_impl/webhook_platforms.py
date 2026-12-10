@@ -21,6 +21,7 @@ logger = logging.getLogger("Miya.Platform.Webhooks")
 class LarkPlatform(WebhookPlatform):
     """飞书 (Lark) — SDK 长连接"""
 
+    command_reply_via_response = True
     platform_id = "lark"
     platform_name = "飞书"
     health_check_interval = 120.0
@@ -155,6 +156,8 @@ class LarkPlatform(WebhookPlatform):
             is_at_bot="@_all" in content or "@全员" in content,
             images=images,
             files=files_ctx,
+            reply_target=str(chat_id),
+            reply_target_type="channel",
             **({"appearance_receipt": appearance_receipt} if appearance_receipt else {}),
         )
         if response:
@@ -229,6 +232,15 @@ class LarkPlatform(WebhookPlatform):
         """
         return self._ws_client is not None
 
+    async def _tts_send_voice(self, audio_path: str, text: str, **kwargs) -> bool:
+        from core.tts.audio import encode_audio
+
+        data, _ = await asyncio.to_thread(encode_audio, audio_path, opus=True)
+        return await self.send_file_to_target(
+            target=str(kwargs["target"]), file_data=data, file_name="speech.ogg",
+            message_type=kwargs.get("message_type", "private"), tts_voice=True,
+        )
+
     async def _do_send_file(self, target: str, outbound_file: Any, **kwargs) -> bool:
         """飞书文件发送 — upload + send"""
         if not self._app_id or not self._app_secret:
@@ -278,7 +290,7 @@ class LarkPlatform(WebhookPlatform):
             else:
                 upload_body = (
                     CreateFileRequestBody.builder()
-                    .file_type("stream")
+                    .file_type("opus" if kwargs.get("tts_voice") else "stream")
                     .file_name(outbound_file.file_name)
                     .file(BytesIO(data))
                     .build()
@@ -287,7 +299,7 @@ class LarkPlatform(WebhookPlatform):
                 upload_resp = await client.im.v1.file.acreate(upload_req)
                 media_key = getattr(getattr(upload_resp, "data", None), "file_key", "")
                 msg_content = json.dumps({"file_key": media_key})
-                media_msg_type = "file"
+                media_msg_type = "audio" if kwargs.get("tts_voice") else "file"
 
             if not upload_resp.success():
                 logger.error(f"[lark] 文件上传失败 ({upload_resp.code}): {upload_resp.msg}")

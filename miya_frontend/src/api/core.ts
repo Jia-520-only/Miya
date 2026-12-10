@@ -111,6 +111,7 @@ export class CoreApiClient extends ApiClient {
     can_draw_miya_picture?: boolean
     appearance_expressions?: AppearanceExpression[]
     await_display_receipt?: boolean
+    tts_playback?: 'client'
     input_id?: string
     image_data?: string
   }): Promise<any> {

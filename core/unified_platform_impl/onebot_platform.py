@@ -27,6 +27,7 @@ logger = logging.getLogger("Miya.Platform.OneBot")
 class OneBotPlatform(MessageMixin, BasePlatform):
     """OneBot / NapCat 平台"""
 
+    tts_delivery_in_adapter = True
     platform_id = "aiocqhttp"
     platform_name = "OneBot/NapCat"
     health_check_interval = 30.0
@@ -1850,7 +1851,7 @@ class OneBotPlatform(MessageMixin, BasePlatform):
 
         use_voice = self._tts_should_voice() and self._tts_platform_supports_voice()
 
-        if use_voice and text.strip():
+        if (use_voice or self._tts_should_local()) and text.strip():
             logger.info(f"[{self.platform_id}] TTS 语音模式回复")
             audio_path, result = await self._tts_process(text, msg_type=msg_type, target_id=target_id)
             if result:

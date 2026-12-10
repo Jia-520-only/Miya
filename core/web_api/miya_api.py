@@ -1586,17 +1586,19 @@ class MiyaAPI:
 
                 config_path = Path(__file__).resolve().parents[2] / "config" / "tts_config.json"
                 config = json.loads(config_path.read_text(encoding="utf-8"))
-                if not isinstance(config, dict) or not config.get("local_playback_enabled"):
+                from core.tts.engine_router import voice_reply_enabled
+
+                if not isinstance(config, dict) or not (voice_reply_enabled(config) or config.get("local_playback_enabled")):
                     return
 
                 async def play():
                     try:
-                        from core.audio_player import play_audio_isolated
+                        from core.audio_player import play_audio_file
                         from core.tts.engine_router import synthesize
 
                         audio = await synthesize(response)
                         if audio:
-                            play_audio_isolated(audio)
+                            await play_audio_file(audio, float(config.get("local_playback_volume", 1.0)))
                     except Exception as exc:
                         logger.warning("[TTS] 播放失败: %s", exc)
 
@@ -1617,7 +1619,8 @@ class MiyaAPI:
 
             async def record_displayed(perception):
                 await commit(perception)
-                queue_local_tts(perception["response"])
+                if not perception.get("_tts_client_playback"):
+                    queue_local_tts(perception["response"])
 
             expression = await desktop_replies.displayed(session_id, reply_id, record_displayed)
             return {"success": True, **({"appearance_expression": expression} if expression else {})}
@@ -1697,6 +1700,7 @@ class MiyaAPI:
 
                 if desktop_local:
                     perception["session_id"] = session_id
+                    perception["_tts_client_playback"] = request_data.get("tts_playback") == "client"
                 if await_display:
                     perception["message_id"] = input_id
                     perception["_desktop_receipt_required"] = True
@@ -1811,7 +1815,8 @@ class MiyaAPI:
                             )
                     except Exception as e:
                         logger.warning(f"[chat/send] 保存对话历史失败: {e}")
-                    queue_local_tts(response)
+                    if desktop_local and not perception.get("_tts_client_playback"):
+                        queue_local_tts(response)
 
                 emotion_state = None
                 if self.decision_hub and hasattr(self.decision_hub, "emotion") and self.decision_hub.emotion:
@@ -3634,12 +3639,12 @@ class MiyaAPI:
             if not audio_path:
                 logger.warning("[TTS] 合成返回空路径")
                 return
-            from core.audio_player import play_audio_isolated
+            from core.audio_player import play_audio_file
 
-            play_audio_isolated(audio_path)
-            logger.info("[TTS] 桌面端本地播放中...")
+            await play_audio_file(audio_path)
+            logger.info("[TTS] 桌面端本地播放完成")
         except ImportError:
-            logger.warning("[TTS] 缺少依赖 (simpleaudio)")
+            logger.warning("[TTS] 音频解码或播放依赖不可用")
         except Exception as e:
             logger.warning(f"[TTS] 失败: {e}")
         except Exception:
